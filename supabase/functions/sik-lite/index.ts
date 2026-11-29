@@ -38,6 +38,8 @@ const HOLD_MIN = 120; // an unpaid seat is held this long
 const BOOK_BEFORE_MIN = 60; // a lesson can be booked until an hour before it starts
 const MOVE_BEFORE_MIN = 180; // the free reschedule: at least 3 hours before the lesson
 const AFTER_MS = 48 * 3600_000; // Lite and the 99 000 credit: until 48 hours after the lesson
+const OPEN_PAID_MS = 48 * 3600_000; // the trial paid before a lesson day is chosen opens Super Ayiq at once, for 48 hours
+const LESSON_DEFAULT = { title: "Kamera oldida birinchi qadam", duration_min: 60, seats: 8 }; // the owner's trial lesson, 2026-11-29
 const LEVELS = [0, 150, 350, 600, 900]; // points needed for levels 1..5 (a diligent child reaches 5 in ~3 months)
 const LEVEL_NAMES = ["Gapiradi", "Hisoblaydi", "Video oladi", "Bloger", "Buyurtma oladi"];
 const DZ_BASE = 5, STREAK_DAYS = 7, STREAK_BONUS = 20, ATTEND_POINTS = 10, WELCOME_POINTS = 10, ORDER_POINTS = 30;
@@ -493,6 +495,89 @@ async function bookingPaid(b: Row, l: Row | null, by: number | null, amount: num
   await rewardReferral(b.parent_id);
 }
 
+// ---------- the trial paid before a lesson day (owner, 2026-11-29) ----------
+// Parents pay the trial at the center or with «To‘ldirish» even when no lesson day exists yet; that money waits on the
+// so'm balance. A paid trial holds its price there until it is spent (48 h after the lesson) or goes to the course; a
+// child whom a payment opened before choosing a day holds the price too, so that his lesson day is paid from it later.
+async function trialHolds(parentId: number, price: number, kids: Row[]): Promise<{ held: number; open: Map<string, number> }> {
+  const { data: bs } = await db.from("sik_bookings").select("id,child_id,status,paid_amount").eq("parent_id", parentId).in("status", PAID);
+  const live = (bs ?? []).filter((b: Row) => b.status !== "converted" && Number(b.paid_amount) > 0);
+  const { data: spent } = live.length ? await db.from("sik_money").select("ref").in("ref", live.map((b: Row) => `trial:${b.id}`)) : { data: [] };
+  const gone = new Set((spent ?? []).map((r: Row) => r.ref));
+  let held = live.filter((b: Row) => !gone.has(`trial:${b.id}`)).reduce((a: number, b: Row) => a + Number(b.paid_amount), 0);
+  const booked = new Set((bs ?? []).map((b: Row) => String(b.child_id)));
+  const open = new Map<string, number>();
+  for (const c of kids) if (c.status === "trial" && !booked.has(c.id)) { open.set(c.id, price); held += price; }
+  return { held, open };
+}
+// The owner's rule: the trial's money opens Super Ayiq at once. The family's free money first pays the seats held for
+// its children (the lesson counts as paid, as after a check), then opens Super Ayiq for 48 hours for each child who
+// never had it and has no lesson day yet. A child opened that way gets his lesson day paid from his own price.
+async function useBalance(p: Row, s: Settings): Promise<{ paid: Row[]; opened: Row[]; lessons: Record<string, Row>; balance: number }> {
+  const id = Number(p.telegram_id), now = Date.now();
+  const dry = !!dryOut(); // a dry run only tells what it would do: real families are read, nothing is written
+  const price = await priceFor(p, s);
+  const kids = await childrenOf(id);
+  const [balance, h] = await Promise.all([moneyBalance(id), trialHolds(id, price, kids)]);
+  const paid: Row[] = [], opened: Row[] = [];
+  if (!(price > 0)) return { paid, opened, lessons: {}, balance };
+  let free = balance - h.held;
+  const { data: seats } = await db.from("sik_bookings").select("*").eq("parent_id", id).eq("status", "pending_payment").order("created_at");
+  const held = (seats ?? []).filter((b: Row) => holds(b, now));
+  const lessons = await lessonsById(held.map((b: Row) => b.lesson_id));
+  for (const b of held) {
+    const own = h.open.get(String(b.child_id)) ?? 0;
+    if (own < price && free < price - own) continue;
+    if (!dry) {
+      const { data: got } = await db.from("sik_bookings").update({ status: "paid", hold_until: null, updated_at: iso(now) }).eq("id", b.id).eq("status", "pending_payment").select("id");
+      if (!got?.length) continue;
+    }
+    free -= Math.max(0, price - own);
+    h.open.delete(String(b.child_id));
+    const l = lessons[b.lesson_id] ?? null;
+    if (dry) Object.assign(b, { status: "paid", paid_amount: price, access_until: iso((l ? lessonEnd(l) : now) + AFTER_MS) });
+    else { await bookingPaid(b, l, null, price); await crmBooking(b, p, l); }
+    paid.push(b);
+  }
+  for (const c of kids) {
+    if (free < price) break;
+    if (c.status !== "new" || paid.some((b) => b.child_id === c.id) || await liveBookingOf(c.id)) continue;
+    const until = now + OPEN_PAID_MS;
+    if (dry) Object.assign(c, { status: "trial", access_until: iso(until) });
+    else {
+      const { data: got } = await db.from("sik_children").update({ status: "trial", access_until: iso(until), updated_at: iso(now) }).eq("id", c.id).eq("status", "new").select("id");
+      if (!got?.length) continue;
+      await openTrial(c, until);
+    }
+    free -= price;
+    opened.push(c);
+  }
+  if (opened.length && !dry) await crmProspect(p, "To‘lagan — dars kunini tanlamagan");
+  return { paid, opened, lessons, balance };
+}
+// What the family hears when its money paid a lesson day or woke Super Ayiq (head = the payment lines, if any).
+async function balanceNews(p: Row, r: { paid: Row[]; opened: Row[]; lessons: Record<string, Row> }, s: Settings, head: string[] = []) {
+  const lines = [...head];
+  const anyDay = r.opened.length > 0 && (await openLessons()).length > 0;
+  if (r.paid.length) {
+    if (lines.length) lines.push("");
+    lines.push("📅 <b>Sinov darsi balansdan to‘landi:</b>");
+    for (const b of r.paid) { const l = r.lessons[b.lesson_id]; lines.push(`👦 ${esc(b.child_name)} — ${l ? fmtWhen(l.starts_at) : "dars kuni keyinroq aytiladi"}`); }
+    lines.push(...centerLines(s));
+    if (!r.opened.length && r.paid[0].access_until) lines.push("", `🐻 Super Ayiq ${fmtWhen(r.paid[0].access_until)} gacha ochiq: har kuni 1 ta tez aytish.`);
+    for (const b of r.paid) { const l = r.lessons[b.lesson_id]; await notice(p.telegram_id, "lesson", "Sinov darsi balansdan to‘landi", `${b.child_name}${l ? ` — ${fmtWhen(l.starts_at)}` : ""}`, {}, b.child_id ?? null); }
+  }
+  if (r.opened.length) {
+    if (lines.length) lines.push("");
+    const until = r.opened[0].access_until;
+    lines.push(`🐻 <b>Super Ayiq uyg‘ondi!</b> ${r.opened.map((c) => esc(c.name)).join(", ")} — har kuni 1 ta tez aytish, ayiqcha o‘sadi.`, `Ilova ${fmtWhen(until)} gacha ochiq.`);
+    lines.push("", anyDay ? "📅 Endi sinov darsi kunini tanlang — to‘lov balansingizdan olinadi." : "📅 Sinov darsi kunlari qo‘shilishi bilan shu yerga xabar beramiz.");
+    for (const c of r.opened) await notice(p.telegram_id, "open", "Super Ayiq uyg‘ondi", `${c.name}: ${fmtWhen(until)} gacha ochiq · har kuni 1 ta tez aytish`, {}, c.id);
+  }
+  if (!lines.length) return;
+  await send(p.telegram_id, lines.join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")], ...(anyDay ? [[app("📅 Kunni tanlash", "#book")]] : [])]));
+}
+
 // ---------- offer ----------
 function offer(s: Settings, b: Row, now = Date.now()) {
   const d = s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
@@ -541,9 +626,9 @@ async function crmBooking(b: Row, p: Row, l: Row | null) {
     "Kod": b.code, "Telegram": p.username ? `@${p.username}` : String(p.telegram_id), created_time: b.created_at,
   });
 }
-async function crmProspect(p: Row) {
+async function crmProspect(p: Row, holat = "Anketa to‘ldirilmoqda") {
   await crmPut(`sikp:${p.telegram_id}`, {
-    "Ota-ona ismi": parentName(p), "Telefon": p.phone ?? "", "Holat": "Anketa to‘ldirilmoqda", "Manba": p.source ?? "",
+    "Ota-ona ismi": parentName(p), "Telefon": p.phone ?? "", "Holat": holat, "Manba": p.source ?? "",
     "Telegram": p.username ? `@${p.username}` : String(p.telegram_id), created_time: new Date().toISOString(),
   });
 }
@@ -788,6 +873,10 @@ async function pickLesson(p: Row, id8: string) {
   await saveParent(p, { state: "done", state_data: {} });
   if (!dryOut()) await db.from("custom_records").delete().eq("tab_id", CRM_TAB).eq("external_id", `sikp:${p.telegram_id}`);
   await crmBooking(b, p, lesson);
+  const s = await settings();
+  const used = await useBalance(p, s);
+  if (used.paid.length || used.opened.length) await balanceNews(p, used, s);
+  if (used.paid.some((x) => x.id === b.id)) return;
   return await paymentInfo(p, b, lesson);
 }
 async function paymentInfo(p: Row, b: Row, lesson: Row | null) {
@@ -928,7 +1017,8 @@ async function decidePayment(id: string, ok: boolean, by: number, byName: string
     const { data: was } = await db.from("sik_payments").select("status").eq("id", id).maybeSingle();
     return { done: false, status: was?.status ?? "missing" };
   }
-  const p = await parentOf(pay.parent_id) ?? { telegram_id: pay.parent_id };
+  const known = await parentOf(pay.parent_id);
+  const p = known ?? { telegram_id: pay.parent_id };
   const ids: string[] = Array.isArray(pay.booking_ids) ? pay.booking_ids : [];
   const { data: found } = ids.length ? await db.from("sik_bookings").select("*").in("id", ids) : { data: [] };
   const bs: Row[] = (found ?? []).filter((b: Row) => b.status === "check_sent" && b.check_id === pay.id);
@@ -947,7 +1037,14 @@ async function decidePayment(id: string, ok: boolean, by: number, byName: string
     for (const b of bs) { await bookingPaid(b, lessons[b.lesson_id] ?? null, by, each, pay.id); await crmBooking(b, p, lessons[b.lesson_id] ?? null); }
     const balance = dryOut() ? 0 : await moneyBalance(pay.parent_id);
     if (pay.purpose === "trial" && bs.length) await paidMessage(p, bs, lessons, receipt, balance);
-    else await send(pay.parent_id, [`✅ <b>To‘lov qabul qilindi:</b> +${sum(amount)} so‘m${cash ? " (naqd)" : ""}`, `💼 Balans: <b>${sum(balance)} so‘m</b>`, receipt ? `🧾 Kvitansiya №${kvNo(receipt.number)}` : ""].filter(Boolean).join("\n"), inline([[app("💼 Hamyon", "#wallet")]]));
+    else {
+      // Money for the studies: if it covers a trial, Super Ayiq wakes up at once (owner, 2026-11-29).
+      const head = [`✅ <b>To‘lov qabul qilindi:</b> +${sum(amount)} so‘m${cash ? " (naqd)" : ""}`, `💼 Balans: <b>${sum(balance)} so‘m</b>`, receipt ? `🧾 Kvitansiya №${kvNo(receipt.number)}` : ""].filter(Boolean);
+      const s = await settings();
+      const used = known ? await useBalance(known, s) : null;
+      if (used && (used.paid.length || used.opened.length)) await balanceNews(known!, used, s, head);
+      else await send(pay.parent_id, head.join("\n"), inline([[app("💼 Hamyon", "#wallet")]]));
+    }
     await notice(pay.parent_id, "payment", pay.purpose === "trial" ? "Sinov darsi to‘lovi tasdiqlandi" : cash ? "Naqd to‘lov qabul qilindi" : "To‘lov qabul qilindi", `+${sum(amount)} so‘m · balans ${sum(balance)} so‘m`, { amount, receipt: receipt?.view ?? null });
   } else if (cash) {
     await send(pay.parent_id, `😔 Naqd to‘lov so‘rovi (${sum(amount)} so‘m) bekor qilindi. Savol bo‘lsa, administratorga murojaat qiling.`, inline([[app("💼 Hamyon", "#wallet")]]));
@@ -1043,12 +1140,15 @@ async function showMenu(p: Row) {
   const now = Date.now();
   const lines = ["📋 <b>Yozuvlaringiz</b>", ""];
   const rows: Row[][] = [];
-  let open = false;
+  let open = false, needDay = false;
   for (const c of kids) {
     const ok = childOpen(c, now);
     if (ok) open = true;
-    lines.push(`🐻 <b>${esc(c.name)}</b> — ${c.status === "student" ? "o‘quvchi" : ok ? `Super Ayiq ${fmtShort(c.access_until)} gacha ochiq` : c.status === "trial" ? "sinov muddati tugadi" : "to‘lovdan keyin ochiladi"}`);
+    const noDay = c.status === "trial" && !list.some((b) => b.child_id === c.id && b.status !== "expired");
+    if (noDay) needDay = true;
+    lines.push(`🐻 <b>${esc(c.name)}</b> — ${c.status === "student" ? "o‘quvchi" : ok ? `Super Ayiq ${fmtShort(c.access_until)} gacha ochiq${noDay ? " · sinov darsi kunini tanlang" : ""}` : noDay ? "sinov darsi kunini tanlang — ayiqcha yana uyg‘onadi" : c.status === "trial" ? "sinov muddati tugadi" : "to‘lovdan keyin ochiladi"}`);
   }
+  if (needDay) rows.push([app("📅 Sinov darsi kunini tanlash", "#book")]);
   if (list.length) lines.push("");
   for (const b of list.slice(0, 6)) {
     let st = STATUS_LINE[b.status] ?? b.status;
@@ -1381,6 +1481,41 @@ async function tick() {
     }
   }
 
+  // The trial's money waiting on a balance (paid before a lesson day, or a seat held after paying) — see useBalance.
+  // Candidates: families with a child who never had Super Ayiq or with a held seat, and with any money line.
+  {
+    const [{ data: fresh }, { data: seatsHeld }] = await Promise.all([
+      db.from("sik_children").select("parent_id").eq("status", "new").gte("created_at", iso(now - 90 * DAY)).limit(300),
+      db.from("sik_bookings").select("parent_id").eq("status", "pending_payment").limit(100),
+    ]);
+    const cand = [...new Set([...(fresh ?? []), ...(seatsHeld ?? [])].map((r: Row) => Number(r.parent_id)))].slice(0, 150);
+    if (cand.length) {
+      const { data: rich } = await db.from("sik_money").select("parent_id").in("parent_id", cand).limit(1000);
+      for (const id of [...new Set<number>((rich ?? []).map((r: Row) => Number(r.parent_id)))].slice(0, 30)) {
+        const p = await parent(id);
+        if (!p) continue;
+        const r = await useBalance(p, s);
+        if (!r.paid.length && !r.opened.length) continue;
+        out.balance = (out.balance ?? 0) + r.paid.length + r.opened.length;
+        await balanceNews(p, r, s);
+      }
+    }
+  }
+  // Super Ayiq opened by a payment before a lesson day falls asleep after 48 hours: the parent is asked for the day,
+  // which the same money pays.
+  const { data: slept } = await db.from("sik_children").select("*").eq("status", "trial").lt("access_until", iso(now)).gt("access_until", iso(now - DAY)).limit(100);
+  if (slept?.length) {
+    const { data: withLesson } = await db.from("sik_bookings").select("child_id").in("child_id", slept.map((c: Row) => c.id)).in("status", PAID);
+    const has = new Set((withLesson ?? []).map((b: Row) => b.child_id));
+    const anyLesson = (await openLessons()).length > 0;
+    for (const c of slept) {
+      if (has.has(c.id) || await liveBookingOf(c.id) || !(await claimChild(c.id, "paid_sleep"))) continue;
+      out.slept = (out.slept ?? 0) + 1;
+      await send(c.parent_id, `🐻 ${esc(c.bear_name ?? "Super Ayiq")} uxlab qoldi. <b>${esc(c.name)}</b> uchun sinov darsi kunini tanlang — ayiqcha yana uyg‘onadi, to‘lov balansingizdan olinadi.${anyLesson ? "" : "\n\nHozircha bo‘sh kun yo‘q — qo‘shilishi bilan xabar beramiz."}`, inline([[anyLesson ? app("📅 Kunni tanlash", "#book") : app("🐻 Super Ayiq")]]));
+      await notice(c.parent_id, "trial_end", "Super Ayiq uxlab qoldi", `${c.name}: sinov darsi kunini tanlang — ayiqcha yana uyg‘onadi.`, {}, c.id);
+    }
+  }
+
   // A cash request nobody confirmed in 14 days is closed (the parent can send a new one).
   const { data: stale } = await db.from("sik_payments").select("*").eq("status", "pending").eq("method", "cash").lt("created_at", iso(now - 14 * 86400000)).limit(50);
   for (const pay of stale ?? []) {
@@ -1505,7 +1640,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     onboard: () => apiOnboard(user!, body),
     contact: () => apiContact(user!, body),
     redeem: () => apiRedeem(user!, body),
-    slots: () => apiSlots(),
+    slots: () => apiSlots(user!, role),
     book: () => apiBook(user!, body),
     move: () => apiMove(user!, body),
     pay_check: () => apiPayCheck(user!, body),
@@ -1607,8 +1742,14 @@ async function apiRedeem(user: Row, body: Row) {
   await redeemInvite(p, code);
   return { redeemed: true };
 }
-async function apiSlots() {
-  return { slots: (await openLessons()).map((l) => ({ id: l.id, starts_at: l.starts_at, duration_min: l.duration_min, free: l.free, title: l.title })) };
+async function apiSlots(user: Row, role: string | null) {
+  const slots = (await openLessons()).map((l) => ({ id: l.id, starts_at: l.starts_at, duration_min: l.duration_min, free: l.free, title: l.title }));
+  const p = slots.length || role ? null : await parentOf(user.id);
+  if (p) { // a parent wants a day and there is none: the owners and the operators hear it, as in the bot chat
+    await toOperators(`sik-nolesson:${p.telegram_id}:${tday()}`, p, "⭐ SIK: yozilmoqchi, lekin bo‘sh sinov darsi yo‘q");
+    await ownersAlert("⚠️ <b>Super Intellekt Kids</b>: ota-ona ilovada sinov darsi kunini tanlamoqchi, lekin bo‘sh dars yo‘q.\nBot → «Boshqaruv» → «+ Yangi dars».", `nolesson:${new Date().toISOString().slice(0, 13)}`);
+  }
+  return { slots };
 }
 async function apiBook(user: Row, body: Row) {
   const p = await parentOf(user.id);
@@ -1625,7 +1766,12 @@ async function apiBook(user: Row, body: Row) {
   });
   if (!dryOut()) await db.from("custom_records").delete().eq("tab_id", CRM_TAB).eq("external_id", `sikp:${user.id}`);
   await crmBooking(b, p, lesson);
-  return { booking: { code: b.code, hold_until: b.hold_until, lesson: { starts_at: lesson.starts_at, duration_min: lesson.duration_min } }, price: await priceFor(p, await settings()) };
+  // Money already on the balance (a trial paid before the day was chosen) pays the seat at once.
+  const s = await settings();
+  const used = await useBalance(p, s);
+  if (used.paid.length || used.opened.length) await balanceNews(p, used, s);
+  const paid = used.paid.some((x) => x.id === b.id);
+  return { booking: { code: b.code, hold_until: paid ? null : b.hold_until, lesson: { starts_at: lesson.starts_at, duration_min: lesson.duration_min } }, price: await priceFor(p, s), paid };
 }
 async function apiMove(user: Row, body: Row) {
   const b = await bookingByCode(String(body.code ?? ""), user.id);
@@ -1808,7 +1954,10 @@ async function apiCashAdd(user: Row, body: Row, role: string | null) {
     for (const b of due) { await bookingPaid(b, lessons[b.lesson_id] ?? null, user.id, price); await crmBooking(b, p, lessons[b.lesson_id] ?? null); }
   }
   const balance = dryOut() ? 0 : await moneyBalance(id);
-  await send(id, [`✅ <b>To‘lov qabul qilindi:</b> +${sum(amount)} so‘m (naqd)`, `💼 Balans: <b>${sum(balance)} so‘m</b>`, receipt ? `🧾 Kvitansiya №${kvNo(receipt.number)}` : "", trial ? "🐻 Super Ayiq uyg‘ondi!" : ""].filter(Boolean).join("\n"), inline([[app(trial ? "🐻 Super Ayiq’ni ochish" : "💼 Hamyon", trial ? "" : "#wallet")]]));
+  const head = [`✅ <b>To‘lov qabul qilindi:</b> +${sum(amount)} so‘m (naqd)`, `💼 Balans: <b>${sum(balance)} so‘m</b>`, receipt ? `🧾 Kvitansiya №${kvNo(receipt.number)}` : "", trial ? "🐻 Super Ayiq uyg‘ondi!" : ""].filter(Boolean);
+  const used = trial ? null : await useBalance(p, s);
+  if (used && (used.paid.length || used.opened.length)) await balanceNews(p, used, s, head);
+  else await send(id, head.join("\n"), inline([[app(trial ? "🐻 Super Ayiq’ni ochish" : "💼 Hamyon", trial ? "" : "#wallet")]]));
   await notice(id, "payment", trial ? "Sinov darsi to‘lovi qabul qilindi" : "Naqd to‘lov qabul qilindi", `+${sum(amount)} so‘m · balans ${sum(balance)} so‘m`, { amount, receipt: receipt?.view ?? null });
   if (role !== "owner") await ownersAlert(`💵 <b>Super Intellekt Kids</b>: ${esc(user.name || user.id)} naqd to‘lov kiritdi — ${esc(parentName(p))}, ${sum(amount)} so‘m${receipt ? ` (Kvitansiya №${kvNo(receipt.number)})` : ""}. Pul sizga yetib kelganini tekshiring.`, null);
   return { balance, receipt: receipt?.view ?? null };
@@ -2073,8 +2222,9 @@ async function apiLessonSave(user: Row, body: Row) {
   if (!Number.isFinite(startMs)) throw new HttpError(400, "datetime");
   const teacher = Number(body.teacher_id);
   const row = {
-    starts_at: iso(startMs), duration_min: intIn(body.duration_min ?? 45, 15, 240) ?? 45, seats: intIn(body.seats ?? 15, 1, 200) ?? 15,
-    title: String(body.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Ochiq sinov darsi",
+    starts_at: iso(startMs), duration_min: intIn(body.duration_min ?? LESSON_DEFAULT.duration_min, 15, 240) ?? LESSON_DEFAULT.duration_min,
+    seats: intIn(body.seats ?? LESSON_DEFAULT.seats, 1, 200) ?? LESSON_DEFAULT.seats,
+    title: String(body.title ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || LESSON_DEFAULT.title,
     teacher_id: Number.isSafeInteger(teacher) && teacher > 0 ? teacher : null, updated_at: new Date().toISOString(),
   };
   const id = String(body.id ?? "");
@@ -2088,9 +2238,42 @@ async function apiLessonSave(user: Row, body: Row) {
   if (startMs < Date.now()) throw new HttpError(400, "past");
   const { data, error } = await db.from("sik_lessons").insert({ ...row, created_by: user.id }).select("id").single();
   if (error || !data) throw new HttpError(500, "db");
-  const { data: ps } = await db.from("sik_parents").select("*").eq("state", "lesson").limit(30);
-  for (const p of ps ?? []) await askLessons(p, null, "🆕 Yangi sinov darsi qo‘shildi!");
-  return { id: data.id };
+  return { id: data.id, told: await announceLessons() };
+}
+// A new lesson day: the parents still waiting for one hear about it — in the bot chat with the day buttons, in the
+// Mini App with a button that opens the days (at most once in 3 hours: several lessons added in a row make one message).
+async function announceLessons(): Promise<number> {
+  const lessons = await openLessons();
+  if (!lessons.length) return 0;
+  const { data: chat } = await db.from("sik_parents").select("*").eq("state", "lesson").limit(30);
+  for (const p of chat ?? []) await askLessons(p, null, "🆕 Yangi sinov darsi qo‘shildi!");
+  let n = (chat ?? []).length;
+  const inChat = new Set((chat ?? []).map((p: Row) => Number(p.telegram_id)));
+  const now = Date.now();
+  const { data: kids } = await db.from("sik_children").select("id,parent_id,name,status").in("status", ["new", "trial"]).gte("created_at", iso(now - 60 * 86400000)).limit(500);
+  if (!kids?.length) return n;
+  const { data: bs } = await db.from("sik_bookings").select("child_id,status,hold_until").in("child_id", kids.map((c: Row) => c.id)).in("status", LIVE);
+  const busyKids = new Set((bs ?? []).filter((b: Row) => holds(b, now)).map((b: Row) => b.child_id));
+  const waiting = new Map<number, Row[]>();
+  for (const c of kids) {
+    const pid = Number(c.parent_id);
+    if (busyKids.has(c.id) || inChat.has(pid)) continue;
+    waiting.set(pid, [...(waiting.get(pid) ?? []), c]);
+  }
+  const ids = [...waiting.keys()].slice(0, 60);
+  if (!ids.length) return n;
+  const { data: told } = await db.from("sik_notices").select("parent_id").eq("kind", "lesson_new").in("parent_id", ids).gt("created_at", iso(now - 3 * 3600_000));
+  const recent = new Set((told ?? []).map((r: Row) => Number(r.parent_id)));
+  const days = lessons.slice(0, 4).map((l) => `📅 ${fmtWhen(l.starts_at)} · ${l.free} joy`);
+  for (const id of ids) {
+    if (recent.has(id)) continue;
+    const list = waiting.get(id) ?? [];
+    const prepaid = list.some((c) => c.status === "trial");
+    await send(id, ["🆕 <b>Sinov darsi kunlari:</b>", ...days, "", `${list.map((c) => esc(c.name)).join(", ")} uchun kunni ilovada tanlang${prepaid ? " — to‘lov balansingizdan olinadi" : ""}.`].join("\n"), inline([[app("📅 Kunni tanlash", "#book")]]));
+    await notice(id, "lesson_new", "Sinov darsi kunlari qo‘shildi", `${fmtWhen(lessons[0].starts_at)}${lessons.length > 1 ? ` va yana ${lessons.length - 1} kun` : ""}`, {});
+    n++;
+  }
+  return n;
 }
 async function lessonMoved(l: Row) {
   const { data: bs } = await db.from("sik_bookings").select("*").eq("lesson_id", l.id).in("status", ["pending_payment", "check_sent", "paid", "attended", "no_show"]);
