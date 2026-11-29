@@ -11,7 +11,9 @@
 //
 // Doors: /api/<action> — the Mini App; header x-telegram-init-data signed with SIK_LITE_BOT_TOKEN; an active member of
 // sik_staff (teacher or admin) or an owner (tg_chatlar). ?tick=1 — pg_cron job sik-teacher-tick, x-crm-secret =
-// crm_maxfiy.tg_ichki: tells the teachers about the rows credited since the last run.
+// crm_maxfiy.tg_ichki: tells the teachers about the rows credited since the last run (8:00–21:00), sends each teacher
+// the evening list of his students without homework for two days (20:00), and on the 1st of the month gives the
+// owners the list of what each teacher is owed (from 10:00). The owner confirmed these rules in a survey on 2026-11-30.
 // Tests: x-crm-secret + x-selftest-as: <telegram id> acts as a teacher with that id (x-selftest-role: owner | admin
 // gives the other roles); x-selftest-dry: 1 changes nothing and returns what would be written or sent.
 // Personal data never goes to the logs.
@@ -27,6 +29,9 @@ const HOUR = 3600_000, DAY = 24 * HOUR;
 const TZ_MS = 5 * HOUR; // Asia/Tashkent, UTC+5 all year
 const INIT_MAX_AGE_S = 2 * 86400; // the Mini App must have been opened within two days
 const NEWS_FROM = 8, NEWS_TO = 21; // new so'm is told to a teacher between these hours
+const DZ_HOUR = 20; // the evening list of students without homework, after the parents' own reminder at 19:00
+const LIST_DAY = 1, LIST_HOUR = 10; // the owner's list of what the teachers are owed: the 1st of each month, from 10:00
+const MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"];
 const LIVE = ["pending_payment", "check_sent", "paid", "attended", "no_show", "converted"]; // a booking that holds a seat (as in sik-lite)
 
 // The first REST calls of a freshly started instance are sometimes refused with 401 (PGRST303). A refused call
@@ -495,9 +500,14 @@ async function apiPct(me: Who, body: Row) {
 // first, so a second run never tells the same row twice.
 const KIND_TEXT: Record<string, string> = { month: "o‘qish oyi", paid: "ota-onasi to‘ladi", reversal: "pul qaytarildi", manual: "tuzatish" };
 async function tick(nowMs: number) {
-  const result: Record<string, number> = { rows: 0, teachers: 0 };
-  const hour = new Date(nowMs + TZ_MS).getUTCHours();
-  if (hour < NEWS_FROM || hour >= NEWS_TO) return { ok: true, quiet: true, ...result };
+  const result: Record<string, number> = { rows: 0, teachers: 0, homework: 0, list: 0 };
+  const local = new Date(nowMs + TZ_MS), hour = local.getUTCHours();
+  if (hour >= NEWS_FROM && hour < NEWS_TO) await tellNewMoney(nowMs, result);
+  if (hour === DZ_HOUR) await tellHomework(nowMs, result);
+  if (local.getUTCDate() === LIST_DAY && hour >= LIST_HOUR && hour < NEWS_TO) await tellOwnersList(nowMs, result);
+  return { ok: true, ...result };
+}
+async function tellNewMoney(nowMs: number, result: Record<string, number>) {
   const { data: fresh, error } = await db.from("sik_teacher_commissions").select("id,teacher_id,kind,child_name,amount").is("notified_at", null).order("id").limit(300);
   if (error) throw new Error(`tick ${error.code}`);
   const byTeacher = new Map<number, Row[]>();
@@ -522,5 +532,92 @@ async function tick(nowMs: number) {
     result.rows += rows.length;
     result.teachers++;
   }
-  return { ok: true, ...result };
+}
+
+// A message that goes once a day or once a month: the mark is written first, so another run of the tick in the same
+// hour does not send it again. A dry run reads the mark but does not write it.
+async function onceFor(key: string, at: string): Promise<boolean> {
+  const { data, error } = await db.from("sik_settings").select("value").eq("key", key).maybeSingle();
+  if (error) throw new Error(`mark ${error.code}`);
+  if (data?.value?.at === at) return false;
+  if (!dryOut()) {
+    const { error: failed } = await db.from("sik_settings").upsert({ key, value: { at }, updated_at: iso(Date.now()) }, { onConflict: "key" });
+    if (failed) throw new Error(`mark ${failed.code}`);
+  }
+  return true;
+}
+
+// The evening list for each teacher (owner, 2026-11-30): his students who have not done the homework — one tongue
+// twister a day — today and yesterday. It comes after the parents' own reminder at 19:00, so the teacher can call them.
+// Homework is open to a student, and to a trial child while his Super Ayiq is open.
+async function tellHomework(nowMs: number, result: Record<string, number>) {
+  const today = tday(nowMs), todayMs = Date.parse(`${today}T00:00:00Z`);
+  const links = await pages((from, to) => db.from("sik_teacher_students").select("child_id,teacher_id,since").order("child_id").range(from, to));
+  if (!links.length || !(await onceFor("teacher_dz", today))) return;
+  const staff = await byIds("sik_staff", "telegram_id,status", "telegram_id", [...new Set(links.map((l) => Number(l.teacher_id)))]);
+  const active = new Set<number>(staff.filter((s) => s.status === "active").map((s) => Number(s.telegram_id)));
+  const mine = links.filter((l) => active.has(Number(l.teacher_id)));
+  if (!mine.length) return;
+  const ids = mine.map((l) => String(l.child_id));
+  const [kids, dz] = await Promise.all([
+    byIds("sik_children", "id,name,status,access_until", "id", ids),
+    byIds("sik_dz", "child_id,day", "child_id", ids, (q) => q.gte("day", tday(nowMs - 60 * DAY))),
+  ]);
+  const lastDay = new Map<string, string>();
+  for (const d of dz) {
+    const k = String(d.child_id), day = String(d.day);
+    if (!lastDay.has(k) || day > lastDay.get(k)!) lastDay.set(k, day);
+  }
+  const kidById = new Map<string, Row>(kids.map((k) => [String(k.id), k]));
+  const byTeacher = new Map<number, string[]>();
+  for (const l of mine) {
+    const k = kidById.get(String(l.child_id));
+    if (!k) continue;
+    const open = k.status === "student" || (k.status === "trial" && !!k.access_until && Date.parse(k.access_until) > nowMs);
+    if (!open) continue;
+    const last = lastDay.get(String(k.id));
+    let line = "";
+    if (last) {
+      const days = Math.round((todayMs - Date.parse(`${last}T00:00:00Z`)) / DAY); // days since the last homework, today counted
+      if (days >= 2) line = `• ${esc(text(k.name, 60))} — ${days} kun`;
+    } else {
+      const sinceMs = Date.parse(`${tday(Date.parse(String(l.since)) || nowMs)}T00:00:00Z`);
+      if (Math.round((todayMs - sinceMs) / DAY) >= 2) line = `• ${esc(text(k.name, 60))} — hali qilmagan`;
+    }
+    if (!line) continue;
+    const teacher = Number(l.teacher_id);
+    if (!byTeacher.has(teacher)) byTeacher.set(teacher, []);
+    byTeacher.get(teacher)!.push(line);
+  }
+  for (const [teacher, lines] of byTeacher) {
+    const shown = lines.slice(0, 25);
+    if (lines.length > shown.length) shown.push(`… va yana ${lines.length - shown.length} ta`);
+    await say(teacher, ["📚 <b>Uy vazifasi</b>: 2 kundan beri qilinmagan", ...shown, "", "Ota-onasiga eslatib qo‘ying 🙏"], "👤 O‘quvchilarim", "students");
+    result.homework++;
+  }
+}
+
+// The 1st of the month (owner, 2026-11-30: payouts once a month, a list on the 1st): the owners hear what each teacher
+// is owed, pay him and press «To‘landi» in the profile. Nobody is owed anything — no message.
+async function tellOwnersList(nowMs: number, result: Record<string, number>) {
+  const local = new Date(nowMs + TZ_MS);
+  const month = `${local.getUTCFullYear()}-${String(local.getUTCMonth() + 1).padStart(2, "0")}`;
+  const owed = (await teacherRows()).map(teacherView).filter((t) => t.money.balance > 0);
+  if (!owed.length || !(await onceFor("teacher_list", month))) return;
+  const total = owed.reduce((s, t) => s + t.money.balance, 0);
+  const lines = [
+    `📋 <b>Ustozlarga to‘lov</b> — ${MONTHS[(local.getUTCMonth() + 11) % 12]} uchun`,
+    ...owed.slice(0, 30).map((t) => `• ${esc(t.name)} — ${som(t.money.balance)} so‘m`),
+    `Jami: <b>${som(total)} so‘m</b>`,
+    "",
+    "To‘lagach, «Ustozlar»da ustozni ochib «To‘landi»ni bosing.",
+  ];
+  const { data: owners, error } = await db.from("tg_chatlar").select("chat_id").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+  if (error) throw new Error(`owners ${error.code}`);
+  for (const o of owners ?? []) {
+    const id = Number(o.chat_id);
+    if (!Number.isSafeInteger(id) || id <= 0) continue;
+    await say(id, lines, "👩‍🏫 Ustozlar");
+    result.list++;
+  }
 }
