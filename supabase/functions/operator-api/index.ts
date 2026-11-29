@@ -1,5 +1,6 @@
-// operator-api — the call-centre operator's profile: the Mini App «Profil» of @eduteachuz_bot
+// operator-api — the call-centre operator's work panel: the Mini App «Profil» of @eduteachuz_bot
 // (page operator-skript/profil/). The owner's decisions: survey of 2026-11-29; this is stage 1, leads and calls.
+// With the panel on, the bot is only this panel: the call script that used to live in the bot is removed.
 //
 // A lead of the CRM list («Загрузка лидов через Excel», shown as «Лиды») belongs to the operator who took it from the
 // shared queue (table operator_lead_claims). He sees the free leads without their phones and takes any, at most 10
@@ -436,7 +437,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     const found = await whoIs(Number(user.id));
     if (!found.who) return json({ ok: false, error: "no_access", status: found.status }, 403, origin);
     me = found.who;
-    // Before the launch the profile is open to owners only; an operator's page sends him to the script.
+    // Before the launch the panel is open to owners only; an operator sees «the panel opens soon».
     if (me.role !== "owner" && !(await profileLive())) return json({ ok: false, error: "not_live" }, 403, origin);
   }
   let body: Row = {};
