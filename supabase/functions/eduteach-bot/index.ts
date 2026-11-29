@@ -7,9 +7,15 @@
 // Tokenlar faqat Supabase → Edge Functions → Secrets da: EDUTEACH_BOT_TOKEN (operator boti), TEACHNOVA_BOT_TOKEN (rahbar boti).
 // Webhook siri tokendan hosil qilinadi. Ulash: token qoʻshilgach ?setup=1 ni bir marta oching.
 // Mini App ?access=1 ga Telegram initData yuboradi: imzo EDUTEACH_BOT_TOKEN bilan tekshiriladi.
+// Operator ish paneli (rahbar qarori, 2026-11-29): operator_settings.profile.live = true boʻlsa, bu bot faqat ish
+// paneli — menyu va pastdagi tugma «Profil»ni ochadi (operator-skript/profil/, API — operator-api). Skript botdan
+// olib tashlanadi: ?access=1 javobidagi panel = true eski skript sahifasini panelga yoʻnaltiradi.
+// Yoqish/oʻchirishdan keyin ?profile_menu=1 (x-crm-secret) faol operatorlarning tugmalarini va bot tavsifini yangilaydi.
+// Panel yoqilmaguncha hammasi eskicha (skript), rahbarda esa sinov uchun «👤 Profil (sinov)» tugmasi turadi.
 import { createClient } from "npm:@supabase/supabase-js@2.117.2";
 
 const APP_URL = "https://platform770uz-dev.github.io/operator-skript/";
+const PROFILE_URL = APP_URL + "profil/";
 const APP_ORIGIN = "https://platform770uz-dev.github.io";
 const CRM_SITE = "https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/";
 const BTN_CRM = "📊 CRM";
@@ -97,6 +103,12 @@ const TXT = {
     crmFail: "Havolani hozir yaratib boʻlmadi. Birozdan keyin qayta urinib koʻring.",
     crmNo: "CRM sizga hali ochilmagan. Rahbardan ruxsat soʻrang.",
     crmGiven: "📊 CRM ochildi. Pastdagi «📊 CRM» tugmasi orqali kiring.",
+    profileBtn: "👤 Ish panelini ochish",
+    profileHello: (name) => `Assalomu alaykum${name ? ", " + name : ""}! 👋\nBu — markaz operatorlarining ish paneli: lidlar, qoʻngʻiroqlar, uchrashuvlar.\n\nKirish uchun pastdagi «📱 Raqamni yuborish» tugmasini bosing — soʻrovingiz rahbarga boradi.`,
+    profileApproved: "✅ Ruxsat berildi! Ish panelini pastdagi tugma yoki «Profil» menyusi orqali oching: lidlar, qoʻngʻiroqlar va uchrashuvlar shu yerda.",
+    profileReady: "👤 Ish paneli tayyor: pastdagi tugma yoki «Profil» menyusi orqali oching.",
+    profileNew: "👤 Endi ishingiz shu yerda — ish panelida: boʻsh lidni oling, qoʻngʻiroq qiling, natijani yozing. Olgan lidingiz faqat sizniki; oʻz vaqtida qoʻngʻiroq qilinmasa, 24 soatdan keyin umumiy navbatga qaytadi.\n\nPastdagi tugma yoki «Profil» menyusi orqali oching.",
+    profileRevoked: "Ish paneliga kirish yopildi. Savol boʻlsa, rahbarga murojaat qiling.",
   },
   ru: {
     hello: (name) => `Здравствуйте${name ? ", " + name : ""}! 👋\nЭто скрипт звонков и тренажёр для операторов центра.\n\nЧтобы получить доступ, нажмите кнопку «📱 Отправить номер» внизу — заявка уйдёт руководителю.`,
@@ -114,10 +126,18 @@ const TXT = {
     crmFail: "Не удалось создать ссылку. Попробуйте ещё раз чуть позже.",
     crmNo: "CRM вам пока не открыта. Попросите доступ у руководителя.",
     crmGiven: "📊 CRM открыта. Входите кнопкой «📊 CRM» внизу.",
+    profileBtn: "👤 Открыть рабочую панель",
+    profileHello: (name) => `Здравствуйте${name ? ", " + name : ""}! 👋\nЭто рабочая панель операторов центра: лиды, звонки, встречи.\n\nЧтобы получить доступ, нажмите кнопку «📱 Отправить номер» внизу — заявка уйдёт руководителю.`,
+    profileApproved: "✅ Доступ открыт! Откройте рабочую панель кнопкой ниже или через меню «Profil»: лиды, звонки и встречи — там.",
+    profileReady: "👤 Рабочая панель готова: откройте её кнопкой ниже или через меню «Profil».",
+    profileNew: "👤 Теперь вы работаете здесь, в рабочей панели: берёте свободный лид, звоните, записываете результат. Взятый лид только ваш; если не позвонить вовремя, через 24 часа он вернётся в общую очередь.\n\nОткрывается кнопкой ниже или через меню «Profil».",
+    profileRevoked: "Доступ к рабочей панели закрыт. Если есть вопросы, напишите руководителю.",
   },
 };
 const L = (til) => (String(til || "").toLowerCase().startsWith("ru") ? TXT.ru : TXT.uz);
 const MENU_TEXT = "Skript";
+const PROFILE_MENU_TEXT = "Profil";
+const BTN_PROFILE_TEST = "👤 Profil (sinov)";
 
 /* ---------- Baza ---------- */
 const COLS = "chat_id,ism,username,telefon,til,holat,sorov_vaqti,hal_vaqti,oxirgi_kirish,xabarlar,created_at";
@@ -143,20 +163,34 @@ async function ownerIds() {
 // Operatorda CRM bormi: tg_chatlar da tasdiqlangan yozuv bo'lsa — bor (rahbar «📊 CRM» tugmasi bilan beradi).
 const hasCrm = async (id) => (await staffRole(id)) !== "";
 
-const opKeyboard = (til, crm) => ({
-  keyboard: crm ? [[{ text: L(til).openBtn, web_app: { url: APP_URL } }], [{ text: BTN_CRM }]]
-                : [[{ text: L(til).openBtn, web_app: { url: APP_URL } }]],
-  resize_keyboard: true,
-  is_persistent: true,
-});
-
-async function giveScript(chatId, til, text, crm) {
-  await op("setChatMenuButton", { chat_id: chatId, menu_button: { type: "web_app", text: MENU_TEXT, web_app: { url: APP_URL } } });
-  return op("sendMessage", { chat_id: chatId, text, reply_markup: opKeyboard(til, crm) });
+// Operator profili yoqilganmi (operator_settings.profile.live). Oʻqib boʻlmasa — eski tartib (skript).
+async function profileLive() {
+  const { data } = await sb.from("operator_settings").select("value").eq("key", "profile").maybeSingle();
+  return !!(data && data.value && data.value.live === true);
 }
+
+// live: tugma profilni ochadi. Profil hali yoqilmagan boʻlsa, rahbarda (owner) sinov tugmasi ham boʻladi.
+const opKeyboard = (til, crm, live, owner) => {
+  const rows = [[live ? { text: L(til).profileBtn, web_app: { url: PROFILE_URL } } : { text: L(til).openBtn, web_app: { url: APP_URL } }]];
+  if (!live && owner) rows.push([{ text: BTN_PROFILE_TEST, web_app: { url: PROFILE_URL } }]);
+  if (crm) rows.push([{ text: BTN_CRM }]);
+  return { keyboard: rows, resize_keyboard: true, is_persistent: true };
+};
+const menuButton = (live) => live
+  ? { type: "web_app", text: PROFILE_MENU_TEXT, web_app: { url: PROFILE_URL } }
+  : { type: "web_app", text: MENU_TEXT, web_app: { url: APP_URL } };
+
+// text: { script, profile } — profil yoqilgan boʻlsa ikkinchisi yuboriladi.
+async function giveScript(chatId, til, text, crm, owner = false) {
+  const live = await profileLive();
+  await op("setChatMenuButton", { chat_id: chatId, menu_button: menuButton(live) });
+  return op("sendMessage", { chat_id: chatId, text: live ? text.profile : text.script, reply_markup: opKeyboard(til, crm, live, owner) });
+}
+// text: { script, profile } yoki oddiy matn.
 async function closeScript(chatId, text) {
   await op("setChatMenuButton", { chat_id: chatId, menu_button: { type: "commands" } });
-  return op("sendMessage", { chat_id: chatId, text, reply_markup: { remove_keyboard: true } });
+  const body = typeof text === "string" ? text : (await profileLive()) ? text.profile : text.script;
+  return op("sendMessage", { chat_id: chatId, text: body, reply_markup: { remove_keyboard: true } });
 }
 
 // Bir martalik (5 daqiqa) CRM havolasi — teachnova-bot bilan bir xil crm_browser_login_tokens jadvali.
@@ -182,7 +216,7 @@ async function onOperatorMessage(m) {
   const text0 = typeof m.text === "string" ? m.text.trim() : "";
   if ((await staffRole(id)) === "owner") {
     if (text0 === BTN_CRM) return void await sendCrmLink(id, tilNow);
-    return void await giveScript(id, tilNow, L(tilNow).ready, true);
+    return void await giveScript(id, tilNow, { script: L(tilNow).ready, profile: L(tilNow).profileReady }, true, true);
   }
 
   const ism = [m.from.first_name, m.from.last_name].filter(Boolean).join(" ").slice(0, 120) || null;
@@ -198,11 +232,11 @@ async function onOperatorMessage(m) {
   const t = L(til);
   if (o.holat === "faol") {
     if (text0 === BTN_CRM) return void await sendCrmLink(id, til);
-    return void await giveScript(id, til, t.ready, await hasCrm(id));
+    return void await giveScript(id, til, { script: t.ready, profile: t.profileReady }, await hasCrm(id));
   }
   if (o.holat === "kutilmoqda") return void await op("sendMessage", { chat_id: id, text: t.wait });
   if (o.holat === "rad") return void await op("sendMessage", { chat_id: id, text: t.rejected });
-  if (o.holat === "olingan") return void await op("sendMessage", { chat_id: id, text: t.revoked });
+  if (o.holat === "olingan") return void await op("sendMessage", { chat_id: id, text: (await profileLive()) ? t.profileRevoked : t.revoked });
 
   // holat = yangi: raqamini kutamiz.
   const phoneKb = { keyboard: [[{ text: t.phoneBtn, request_contact: true }]], resize_keyboard: true, is_persistent: true };
@@ -219,7 +253,8 @@ async function onOperatorMessage(m) {
     return;
   }
   await sb.from("skript_operatorlar").update({ ism, username, til, updated_at: nowIso() }).eq("chat_id", id).eq("holat", "yangi");
-  await op("sendMessage", { chat_id: id, text: t.hello(m.from.first_name ? short(m.from.first_name, 40) : ""), reply_markup: phoneKb });
+  const hello = (await profileLive()) ? t.profileHello : t.hello;
+  await op("sendMessage", { chat_id: id, text: hello(m.from.first_name ? short(m.from.first_name, 40) : ""), reply_markup: phoneKb });
 }
 
 /* ---------- Rahbar tomoni (@teachnova_bot orqali) ---------- */
@@ -227,8 +262,8 @@ const who = (o) => `${o.ism || "—"}${o.username ? ` (@${o.username})` : ""} ·
 
 function cardText(o) {
   const head = o.holat === "kutilmoqda" || o.holat === "yangi"
-    ? `🎧 Yangi operator: skriptga kirish soʻrovi\n🕒 ${tashkent(o.sorov_vaqti || o.created_at)}`
-    : `${ICON[o.holat]} ${o.holat === "faol" ? "Qabul qilindi — skript ochiq" : o.holat === "rad" ? "Rad etildi" : "Ruxsat olib tashlandi"} · ${tashkent(o.hal_vaqti)}\n🎧 Skript operatori`;
+    ? `🎧 Yangi operator: kirish soʻrovi\n🕒 ${tashkent(o.sorov_vaqti || o.created_at)}`
+    : `${ICON[o.holat]} ${o.holat === "faol" ? "Qabul qilindi" : o.holat === "rad" ? "Rad etildi" : "Ruxsat olib tashlandi"} · ${tashkent(o.hal_vaqti)}\n🎧 Operator`;
   return `${head}\n👤 ${who(o)}\n📱 ${o.telefon || "raqam yoʻq"}`;
 }
 function cardKb(o) {
@@ -265,13 +300,13 @@ async function listView() {
   const rows = (data ?? []).slice().sort((a, b) => (RANK[a.holat] ?? 9) - (RANK[b.holat] ?? 9));
   const { data: staff } = await sb.from("tg_chatlar").select("chat_id").eq("tasdiqlangan", true).eq("bloklangan", false);
   const crmSet = new Set((staff ?? []).map((r) => Number(r.chat_id)));
-  const foot = "ℹ️ Skriptni soʻrovsiz faqat rahbar ochadi. CRM ruxsatini «👥 Adminlar» boʻlimidan olib tashlash mumkin.";
+  const foot = "ℹ️ Soʻrovsiz faqat rahbar kiradi. CRM ruxsatini «👥 Adminlar» boʻlimidan olib tashlash mumkin.";
   if (!rows.length) {
-    return { text: `🎧 Skript operatorlari: hozircha yoʻq.\n\nOperatorga @eduteachuz_bot havolasini yuboring: u Start bosib, raqamini yuborsa, sizga shu yerga soʻrov keladi.\n\n${foot}` };
+    return { text: `🎧 Operatorlar: hozircha yoʻq.\n\nOperatorga @eduteachuz_bot havolasini yuboring: u Start bosib, raqamini yuborsa, sizga shu yerga soʻrov keladi.\n\n${foot}` };
   }
   const n = (h) => rows.filter((r) => r.holat === h).length;
   const lines = rows.map((r) => {
-    const when = r.holat === "faol" ? (r.oxirgi_kirish ? `oxirgi kirish ${tashkent(r.oxirgi_kirish)}` : "skriptni hali ochmagan")
+    const when = r.holat === "faol" ? (r.oxirgi_kirish ? `oxirgi kirish ${tashkent(r.oxirgi_kirish)}` : "hali ochmagan")
       : r.holat === "kutilmoqda" ? `soʻrov ${tashkent(r.sorov_vaqti)}`
       : STATUS[r.holat] || r.holat;
     return `${ICON[r.holat] || "•"} ${short(r.ism || (r.username ? "@" + r.username : r.chat_id), 32)}${r.telefon ? " · " + r.telefon : ""} · ${when}${crmSet.has(Number(r.chat_id)) ? " · 📊 CRM" : ""}`;
@@ -288,7 +323,7 @@ async function listView() {
     if (r.holat === "rad" || r.holat === "olingan") return [{ text: `↩️ ${name}`, callback_data: `sk:ok:${r.chat_id}:l` }, trash];
     return [{ text: `✅ ${name}`, callback_data: `sk:ok:${r.chat_id}:l` }, { text: `⛔ ${name}`, callback_data: `sk:no:${r.chat_id}:l` }, trash];
   });
-  const head = `🎧 Skript operatorlari: ${rows.length}\n✅ faol ${n("faol")} · ⏳ kutilmoqda ${n("kutilmoqda")} · 📵 raqamsiz ${n("yangi")} · ⛔ yopiq ${n("rad") + n("olingan")}`;
+  const head = `🎧 Operatorlar: ${rows.length}\n✅ faol ${n("faol")} · ⏳ kutilmoqda ${n("kutilmoqda")} · 📵 raqamsiz ${n("yangi")} · ⛔ yopiq ${n("rad") + n("olingan")}`;
   const help = "Tugmalar: 🚫 — ruxsatni olish, ↩️ — qaytarish, ✅ / ⛔ — soʻrovga javob, 📊 CRM — CRM ni ochish, 🗑 — roʻyxatdan oʻchirish.";
   return { text: `${head}\n\n${lines.join("\n")}\n\n${help}\n${foot}`.slice(0, 4000), kb: { inline_keyboard: kb } };
 }
@@ -333,7 +368,7 @@ async function onOwnerCallback(cb) {
     );
     if (up.error) return void await answer("Xato, qayta urining");
     await answer("CRM ochildi");
-    await giveScript(target, o.til, L(o.til).crmGiven, true);
+    await giveScript(target, o.til, { script: L(o.til).crmGiven, profile: L(o.til).crmGiven }, true);
     if (msg) await editList(msg.chat_id, msg.message_id);
     return;
   }
@@ -369,7 +404,7 @@ async function onOwnerCallback(cb) {
     const del = await sb.from("skript_operatorlar").delete().eq("chat_id", target);
     if (del.error) return void await answer("Xato, qayta urining");
     await answer("Oʻchirildi");
-    if (wasActive) await closeScript(target, L(o.til).revoked);
+    if (wasActive) await closeScript(target, { script: L(o.til).revoked, profile: L(o.til).profileRevoked });
     // Rahbardagi eski soʻrov kartalari endi mavjud boʻlmagan yozuvga ishora qilmasin.
     for (const x of (Array.isArray(o.xabarlar) ? o.xabarlar : [])) {
       await nova("editMessageText", { chat_id: x.chat_id, message_id: x.message_id, text: `🗑 Oʻchirildi · ${who(o)}` });
@@ -390,8 +425,8 @@ async function onOwnerCallback(cb) {
   if (o) {
     await answer(rule.done);
     const t = L(o.til);
-    if (rule.to === "faol") await giveScript(target, o.til, t.approved, await hasCrm(target));
-    else await closeScript(target, rule.to === "rad" ? t.rejected : t.revoked);
+    if (rule.to === "faol") await giveScript(target, o.til, { script: t.approved, profile: t.profileApproved }, await hasCrm(target));
+    else await closeScript(target, rule.to === "rad" ? t.rejected : { script: t.revoked, profile: t.profileRevoked });
   } else {
     o = await getOperator(target); // holat allaqachon oʻzgargan
     await answer(o ? `Holat: ${STATUS[o.holat] || o.holat}` : "Topilmadi");
@@ -436,11 +471,12 @@ async function access(req) {
   const user = await verifyInitData(String((body && body.initData) || ""), opToken());
   if (!user) return json({ ok: false, status: "invalid" }, 401, CORS);
   const id = Number(user.id);
-  if ((await staffRole(id)) === "owner") return json({ ok: true, status: "faol", owner: true }, 200, CORS);
+  const panel = await profileLive(); // true: skript botdan olib tashlangan, sahifa ish paneliga oʻtadi
+  if ((await staffRole(id)) === "owner") return json({ ok: true, status: "faol", owner: true, panel }, 200, CORS);
   const o = await getOperator(id);
   const status = o ? o.holat : "yangi";
   if (status === "faol") await sb.from("skript_operatorlar").update({ oxirgi_kirish: nowIso() }).eq("chat_id", id);
-  return json({ ok: true, status }, 200, CORS);
+  return json({ ok: true, status, panel }, 200, CORS);
 }
 
 /* ---------- Xizmat ---------- */
@@ -450,6 +486,13 @@ async function isInternal(req) {
   const { data } = await sb.from("crm_maxfiy").select("qiymat").eq("kalit", "tg_ichki").maybeSingle();
   return !!(data && data.qiymat) && safeEqual(secret, String(data.qiymat));
 }
+
+// Bot tavsifi panel yoqilmagan paytda (skript). Panel yoqilganda ?profile_menu=1 ularni almashtiradi.
+const SETUP_TEXT = {
+  cmd: "Skriptga kirish · Доступ к скрипту",
+  desc: "Markaz operatorlari uchun qoʻngʻiroq skripti va trenajyor. Start bosing va raqamingizni yuboring — rahbar tasdiqlagach, skript ochiladi.\n\nСкрипт звонков и тренажёр для операторов центра. Нажмите «Старт» и отправьте номер — после подтверждения руководителя скрипт откроется.",
+  short: "Operatorlar uchun qoʻngʻiroq skripti · Скрипт звонков для операторов",
+};
 
 // Webhookni oʻrnatish: EDUTEACH_BOT_TOKEN qoʻshilgandan soʻng bir marta. Bot boshqa serverga ulangan boʻlsa — toʻxtaydi (force=1 siz).
 async function setup(force) {
@@ -464,11 +507,38 @@ async function setup(force) {
     return json({ ok: false, bot: me.result.username, qadam: "webhook band", hozirgi_webhook: current.replace(/bot\d+:[\w-]+/g, "bot***"), maslahat: "Bot boshqa serverga ulangan. Ishonchingiz komil boʻlsa: ?setup=1&force=1" }, 409);
   }
   const wh = await op("setWebhook", { url: hook, secret_token: await webhookSecret(token), allowed_updates: ["message"], drop_pending_updates: true });
-  const cmd = await op("setMyCommands", { commands: [{ command: "start", description: "Skriptga kirish · Доступ к скрипту" }] });
+  const cmd = await op("setMyCommands", { commands: [{ command: "start", description: SETUP_TEXT.cmd }] });
   const mb = await op("setChatMenuButton", { menu_button: { type: "commands" } });
-  const desc = await op("setMyDescription", { description: "Markaz operatorlari uchun qoʻngʻiroq skripti va trenajyor. Start bosing va raqamingizni yuboring — rahbar tasdiqlagach, skript ochiladi.\n\nСкрипт звонков и тренажёр для операторов центра. Нажмите «Старт» и отправьте номер — после подтверждения руководителя скрипт откроется." });
-  const sdesc = await op("setMyShortDescription", { short_description: "Operatorlar uchun qoʻngʻiroq skripti · Скрипт звонков для операторов" });
+  const desc = await op("setMyDescription", { description: SETUP_TEXT.desc });
+  const sdesc = await op("setMyShortDescription", { short_description: SETUP_TEXT.short });
   return json({ ok: wh.ok === true, bot: me.result.username, webhook: wh.description ?? "ok", commands: cmd.ok === true, menu_button: mb.ok === true, description: desc.ok === true, short_description: sdesc.ok === true, teachnova_token: !!novaToken() });
+}
+
+// Profil yoqilgan yoki oʻchirilgandan keyin: faol operatorlarning menyu tugmasi va pastdagi tugmasi yangilanadi.
+// announce = true — yangi tartib haqida xabar bilan (profil yoqilganda), aks holda qisqa «tayyor» xabari.
+async function profileMenu(announce) {
+  const live = await profileLive();
+  const { data, error } = await sb.from("skript_operatorlar").select("chat_id,til").eq("holat", "faol");
+  if (error) return json({ ok: false, error: "operators" }, 500);
+  let done = 0, failed = 0;
+  for (const o of data ?? []) {
+    const t = L(o.til);
+    const text = live ? (announce ? t.profileNew : t.profileReady) : t.ready;
+    const r = await giveScript(Number(o.chat_id), o.til, { script: text, profile: text }, await hasCrm(Number(o.chat_id)));
+    if (r && r.ok) done++; else failed++;
+  }
+  // Bot tavsifi va buyrugʻi: panel yoqilgan boʻlsa — ish paneli, aks holda — skript (setup dagi matnlar).
+  const about = live
+    ? {
+      cmd: "Ish paneli · Рабочая панель",
+      desc: "Markaz operatorlarining ish paneli: lidlar, qoʻngʻiroqlar, uchrashuvlar. Start bosing va raqamingizni yuboring — rahbar tasdiqlagach, panel ochiladi.\n\nРабочая панель операторов центра: лиды, звонки, встречи. Нажмите «Старт» и отправьте номер — после подтверждения руководителя панель откроется.",
+      short: "Operatorlar ish paneli · Рабочая панель операторов",
+    }
+    : { cmd: SETUP_TEXT.cmd, desc: SETUP_TEXT.desc, short: SETUP_TEXT.short };
+  const cmd = await op("setMyCommands", { commands: [{ command: "start", description: about.cmd }] });
+  const desc = await op("setMyDescription", { description: about.desc });
+  const sdesc = await op("setMyShortDescription", { short_description: about.short });
+  return json({ ok: true, live, operators: (data ?? []).length, done, failed, commands: cmd.ok === true, description: desc.ok === true, short_description: sdesc.ok === true });
 }
 
 async function health() {
@@ -487,6 +557,12 @@ Deno.serve(async (req) => {
     }
     if (q.get("health") === "1") return await health();
     if (q.get("setup") === "1") return await setup(q.get("force") === "1");
+    if (q.get("profile_menu") === "1") {
+      if (req.method !== "POST") return json({ error: "POST only" }, 405);
+      if (!await isInternal(req)) return json({ error: "unauthorized" }, 401);
+      const body = await req.json().catch(() => ({}));
+      return await profileMenu(!!(body && body.announce === true));
+    }
     if (q.get("owner_cb") === "1" || q.get("owner_list") === "1") {
       if (req.method !== "POST") return json({ error: "POST only" }, 405);
       if (!await isInternal(req)) return json({ error: "unauthorized" }, 401);
