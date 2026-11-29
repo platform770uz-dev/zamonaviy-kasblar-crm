@@ -450,11 +450,14 @@ async function apiAssign(me: Who, body: Row) {
 async function apiPayout(me: Who, body: Row) {
   const id = teacherId(body.teacher);
   const note = text(body.note, 200);
+  // the sum the owner saw on the screen: a balance that changed meanwhile is not paid out
+  const expect = body.expect === undefined || body.expect === null || body.expect === "" ? null : Math.round(Number(body.expect));
+  if (expect !== null && !Number.isSafeInteger(expect)) throw new HttpError(400, "amount");
   const out = dryOut();
-  if (out) { out.push({ method: "sik_teacher_pay_out", teacher: id, note }); return { amount: 0, rows: 0 }; }
-  const { data, error } = await db.rpc("sik_teacher_pay_out", { p_teacher: id, p_by: me.id, p_note: note || null });
+  if (out) { out.push({ method: "sik_teacher_pay_out", teacher: id, note, expect }); return { amount: 0, rows: 0 }; }
+  const { data, error } = await db.rpc("sik_teacher_pay_out", { p_teacher: id, p_by: me.id, p_note: note || null, p_expect: expect });
   if (error) throw new Error(`payout ${error.code}`);
-  if (!data?.ok) throw new HttpError(409, "nothing");
+  if (!data?.ok) throw new HttpError(409, data?.error === "balance_changed" ? "balance_changed" : "nothing");
   await say(id, [`💸 <b>${som(Number(data.amount))} so‘m to‘landi</b>`, "Rahbar balansingizdagi pulni to‘langan deb belgiladi.", note ? `Izoh: ${esc(note)}` : ""], "👤 Profilni ochish", "income");
   return { amount: Number(data.amount) || 0, rows: Number(data.rows) || 0 };
 }
