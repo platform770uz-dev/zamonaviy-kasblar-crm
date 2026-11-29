@@ -9,6 +9,11 @@
 // trigger lead_call_result_notify still tells the owner and asks the AI for a tip. A lead that is not called within
 // 24 hours after its time (Sunday is not counted) goes back to the queue: ?tick=1, pg_cron job operator-api-tick.
 //
+// Earnings (owner, 2026-11-30): an operator gets 10% of the first month a family really paid in the Super Intellekt
+// Kids bot. The database counts it — trigger sik_money_operator_commission on the families' so'm ledger, tables
+// operator_commissions and operator_payouts — so this function only shows the numbers, tells the operator about a new
+// deal, and lets the owner mark a payout or add a past deal by hand.
+//
 // Doors: /api/<action> — the Mini App; header x-telegram-init-data signed with EDUTEACH_BOT_TOKEN; only an operator the
 // owner accepted (skript_operatorlar.holat = 'faol') or an owner. ?tick=1 — the cron, x-crm-secret = crm_maxfiy.tg_ichki.
 // Tests: x-crm-secret + x-selftest-as: <telegram id> acts as an operator with that id; x-selftest-dry: 1 changes
@@ -31,6 +36,9 @@ const OVERDUE_MS = 24 * HOUR; // a lead not called this long after its time goes
 const INIT_MAX_AGE_S = 2 * 86400; // the Mini App must have been opened within two days
 const WORK_FROM = 13, WORK_TO = 19; // the operators' working hours, Mon–Sat (as in operator-notify and the CRM)
 const CALL_LOG_LIMIT = 30, NO_ANSWER_LIMIT = 3; // as in the CRM (app.js: callLogLimit, noAnswerLimit)
+const COMMISSION_PCT = 10; // the operator's share of a deal (the same number as in the trigger sik_money_operator_commission)
+const SIK_BOT = "SuperIntellektBot"; // the parents' bot: an operator's personal link leads there
+const NEWS_FROM = 9, NEWS_TO = 21; // a new deal is told to the operator between these hours, any day
 
 // The first REST calls of a freshly started instance are sometimes refused with 401 (PGRST303). A refused call
 // never ran, so one retry is safe for reads and writes alike.
@@ -70,6 +78,9 @@ const fmtShort = (t: string) => {
 const dayStart = (ms: number) => Math.floor((ms + TZ_MS) / DAY) * DAY - TZ_MS; // the start of the Tashkent day, in UTC ms
 const tday = (ms: number) => new Date(ms + TZ_MS).toISOString().slice(0, 10);
 const isUuid = (v: unknown) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String(v ?? ""));
+const monthStart = (ms: number) => { const d = new Date(ms + TZ_MS); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - TZ_MS; }; // the Tashkent month, in UTC ms
+const som = (n: number) => String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, " "); // 96000 → «96 000»
+const esc = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 async function hmac(key: Uint8Array, data: Uint8Array) {
   const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("HMAC", k, data));
@@ -430,7 +441,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
   let me: Who;
   const as = Number(req.headers.get("x-selftest-as"));
   if (internal && Number.isSafeInteger(as) && as > 0) {
-    me = { id: as, role: "operator", name: "Selftest" };
+    me = { id: as, role: req.headers.get("x-selftest-role") === "owner" ? "owner" : "operator", name: "Selftest" };
   } else {
     const user = await verifyInit(req.headers.get("x-telegram-init-data") ?? "");
     if (!user) throw new HttpError(401, "init_data");
@@ -443,12 +454,19 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
   let body: Row = {};
   try { body = raw ? JSON.parse(raw) : {}; } catch { throw new HttpError(400, "json"); }
   if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
+  const owner = () => { if (me.role !== "owner") throw new HttpError(403, "forbidden"); };
   const ACTIONS: Record<string, () => Promise<Row>> = {
     state: () => apiState(me),
     queue: () => apiQueue(me),
     take: () => apiTake(me, body),
     lead: () => apiLead(me, body),
     call: () => apiCall(me, body),
+    deals: () => apiDeals(me),
+    // the owner: every operator's earnings, payouts, a deal added by hand
+    operators: async () => { owner(); return await apiOperators(); },
+    operator: async () => { owner(); return await apiOperator(body); },
+    payout: async () => { owner(); return await apiPayout(me, body); },
+    deal_add: async () => { owner(); return await apiDealAdd(me, body); },
   };
   const fn = Object.prototype.hasOwnProperty.call(ACTIONS, action) ? ACTIONS[action] : null;
   if (!fn) throw new HttpError(404, "action");
@@ -459,9 +477,10 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
 
 async function apiState(me: Who) {
   const nowMs = Date.now();
-  const [leads, students, claims, live, callsToday] = await Promise.all([
+  const [leads, students, claims, live, callsToday, money] = await Promise.all([
     loadLeads(), studentIds(), openClaims(), profileLive(),
     db.from("operator_calls").select("id", { count: "exact", head: true }).eq("operator_id", me.id).gte("at", iso(dayStart(nowMs))).then((r: Row) => r.count ?? 0),
+    me.role === "operator" ? moneyOf(me.id, nowMs) : Promise.resolve({ ...NO_MONEY }),
   ]);
   const taken = new Set(claims.map((c) => String(c.record_id)));
   const mineClaims = claims.filter((c) => Number(c.operator_id) === me.id);
@@ -478,7 +497,100 @@ async function apiState(me: Who) {
     mine: sortItems(mine, nowMs, "time"), free,
     limit: TAKE_LIMIT, uncalled: mineClaims.filter((c) => !(Number(c.calls) > 0)).length,
     calls_today: callsToday, work: { from: WORK_FROM, to: WORK_TO }, now: iso(nowMs),
+    money, pct: COMMISSION_PCT, link: linkOf(me),
   };
+}
+
+// ---------- earnings: the operator's 10% ----------
+const NO_MONEY = { unpaid: 0, month: 0, paid: 0, deals: 0 };
+// A parent who starts the Super Intellekt Kids bot by this link is the operator's: sik-lite keeps the start word as
+// the parent's source, and the trigger reads op<telegram id> from it. An owner earns no 10%, so he has no link.
+const linkOf = (me: Who) => (me.role === "operator" ? `https://t.me/${SIK_BOT}?start=op${me.id}` : null);
+const moneyRow = (r: Row | null | undefined) => ({ unpaid: Number(r?.unpaid) || 0, month: Number(r?.month) || 0, paid: Number(r?.paid) || 0, deals: Number(r?.deals) || 0 });
+async function moneyOf(id: number, nowMs: number) {
+  const { data, error } = await db.rpc("operator_money", { p_operators: [id], p_month_start: iso(monthStart(nowMs)) });
+  if (error) throw new Error(`money ${error.code}`);
+  return moneyRow((data ?? [])[0]);
+}
+// payment = 10% of a family's payment; reversal = money went back to the family; manual = added by the owner.
+const dealView = (c: Row) => ({
+  id: Number(c.id), kind: String(c.kind), payer: text(c.payer, 80), base: Number(c.base) || 0, pct: Number(c.pct) || 0, amount: Number(c.amount) || 0,
+  via: text(c.via, 20), note: text(c.note, 200), at: String(c.created_at), paid: c.payout_id !== null && c.payout_id !== undefined,
+});
+async function dealsOf(id: number) {
+  const [{ data: rows, error }, { data: pays, error: failed }] = await Promise.all([
+    db.from("operator_commissions").select("id,kind,payer,base,pct,amount,via,note,created_at,payout_id").eq("operator_id", id).order("id", { ascending: false }).limit(200),
+    db.from("operator_payouts").select("id,amount,rows,paid_at,note").eq("operator_id", id).order("id", { ascending: false }).limit(60),
+  ]);
+  if (error || failed) throw new Error(`deals ${(error ?? failed)?.code}`);
+  return {
+    rows: (rows ?? []).map(dealView),
+    payouts: (pays ?? []).map((p: Row) => ({ id: Number(p.id), amount: Number(p.amount) || 0, rows: Number(p.rows) || 0, at: String(p.paid_at), note: text(p.note, 200) })),
+  };
+}
+async function apiDeals(me: Who) {
+  const nowMs = Date.now();
+  const [money, lists] = await Promise.all([moneyOf(me.id, nowMs), dealsOf(me.id)]);
+  return { money, pct: COMMISSION_PCT, link: linkOf(me), ...lists };
+}
+const operatorView = (r: Row) => ({
+  id: Number(r.operator_id), name: text(r.name, 80) || (r.username ? `@${text(r.username, 60)}` : `Operator ${r.operator_id}`), username: text(r.username, 60),
+  active: r.active === true, leads: Number(r.leads) || 0, money: moneyRow(r),
+});
+async function apiOperators() {
+  const { data, error } = await db.rpc("operator_money_all", { p_month_start: iso(monthStart(Date.now())) });
+  if (error) throw new Error(`operators ${error.code}`);
+  return { pct: COMMISSION_PCT, live: await profileLive(), operators: (data ?? []).map(operatorView) };
+}
+const operatorId = (v: unknown) => { const id = Number(v); if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "operator"); return id; };
+async function operatorCard(id: number) {
+  const [{ data: all, error }, lists] = await Promise.all([db.rpc("operator_money_all", { p_month_start: iso(monthStart(Date.now())) }), dealsOf(id)]);
+  if (error) throw new Error(`operator ${error.code}`);
+  const row = (all ?? []).find((r: Row) => Number(r.operator_id) === id);
+  if (!row) throw new HttpError(404, "operator");
+  return { operator: operatorView(row), ...lists };
+}
+async function apiOperator(body: Row) {
+  return await operatorCard(operatorId(body.id));
+}
+const profileButton = (label: string, tab = "") => ({ inline_keyboard: [[{ text: label, web_app: { url: tab ? `${APP_URL}?tab=${tab}` : APP_URL } }]] });
+// «To‘landi»: the owner paid the operator everything on his balance.
+async function apiPayout(me: Who, body: Row) {
+  const id = operatorId(body.id);
+  const note = text(body.note, 200);
+  const out = dryOut();
+  if (out) { out.push({ method: "operator_pay_out", operator: id, note }); return { amount: 0, paid_rows: 0 }; }
+  const { data, error } = await db.rpc("operator_pay_out", { p_operator: id, p_by: me.id, p_note: note || null });
+  if (error) throw new Error(`payout ${error.code}`);
+  if (!data?.ok) throw new HttpError(409, "nothing");
+  await tg("sendMessage", {
+    chat_id: id, parse_mode: "HTML", reply_markup: profileButton("👤 Profilni ochish", "deals"),
+    text: [`💸 <b>${som(Number(data.amount))} so‘m to‘landi</b>`, "Rahbar ishlab topgan pulingizni to‘langan deb belgiladi.", note ? `Izoh: ${esc(note)}` : ""].filter(Boolean).join("\n"),
+  });
+  return { amount: Number(data.amount) || 0, paid_rows: Number(data.rows) || 0, ...(await operatorCard(id)) };
+}
+// A deal from before the launch, or a correction: the owner gives the payment (base), the 10% is counted from it.
+// A minus takes so'm back.
+async function apiDealAdd(me: Who, body: Row) {
+  const id = operatorId(body.id);
+  const base = Math.round(Number(body.base));
+  if (!Number.isSafeInteger(base) || base === 0 || Math.abs(base) > 1_000_000_000) throw new HttpError(400, "amount");
+  const amount = Math.round(base * COMMISSION_PCT / 100);
+  if (amount === 0) throw new HttpError(400, "amount");
+  const payer = text(body.payer, 80), note = text(body.note, 200);
+  if (!payer && !note) throw new HttpError(400, "note");
+  const out = dryOut();
+  if (out) { out.push({ method: "deal_add", operator: id, base, amount, payer, note }); return { amount }; }
+  const { error } = await db.from("operator_commissions").insert({
+    operator_id: id, kind: "manual", base, pct: COMMISSION_PCT, amount, via: "owner", payer: payer || null, note: note || null, created_by: me.id, notified_at: iso(Date.now()),
+  });
+  if (error) throw new Error(`deal ${error.code}`);
+  const about = [payer, note].filter(Boolean).map(esc).join(" · ");
+  await tg("sendMessage", {
+    chat_id: id, parse_mode: "HTML", reply_markup: profileButton("👤 Bitimlarim", "deals"),
+    text: amount > 0 ? `➕ <b>+${som(amount)} so‘m</b> — rahbar bitim qo‘shdi\n${about}` : `➖ <b>−${som(amount)} so‘m</b> — rahbar tuzatishi\n${about}`,
+  });
+  return { amount, ...(await operatorCard(id)) };
 }
 
 // The shared queue: every lead nobody holds. Names and sources only — the phone opens when the lead is taken.
@@ -626,7 +738,7 @@ async function release(claim: Row, reason: string, nowMs: number): Promise<boole
   return !!data?.length;
 }
 async function tick(nowMs: number) {
-  const result: Record<string, number> = { claims: 0, overdue: 0, students: 0, gone: 0, daily: 0 };
+  const result: Record<string, number> = { claims: 0, overdue: 0, students: 0, gone: 0, daily: 0, deals: 0 };
   const [leads, students, claims, live] = await Promise.all([loadLeads(), studentIds(), openClaims(), profileLive()]);
   result.claims = claims.length;
   for (const c of claims) {
@@ -637,9 +749,31 @@ async function tick(nowMs: number) {
     if (due !== null && nowMs > deadlineOf(due) && (await release(c, "overdue", nowMs))) result.overdue++;
   }
 
+  // A new deal: the operator hears about the so'm credited to him, and about so'm taken back after a refund — in the
+  // daytime only. A row the owner added by hand was told at once. The row is marked first, so a second run of the
+  // tick never tells the same deal twice.
+  const local = new Date(nowMs + TZ_MS);
+  if (local.getUTCHours() >= NEWS_FROM && local.getUTCHours() < NEWS_TO) {
+    const { data: fresh } = await db.from("operator_commissions").select("id,operator_id,kind,payer,base,amount").is("notified_at", null).order("id").limit(40);
+    for (const c of fresh ?? []) {
+      if (!dryOut()) {
+        const { data: mine } = await db.from("operator_commissions").update({ notified_at: iso(nowMs) }).eq("id", c.id).is("notified_at", null).select("id");
+        if (!mine?.length) continue;
+      }
+      const amount = Number(c.amount) || 0, who = text(c.payer, 80);
+      if (!amount) continue;
+      await tg("sendMessage", {
+        chat_id: Number(c.operator_id), parse_mode: "HTML", reply_markup: profileButton("👤 Bitimlarim", "deals"),
+        text: amount > 0
+          ? `🎉 <b>Yangi bitim: +${som(amount)} so‘m</b>\n${who ? `${esc(who)} · ` : ""}to‘lov ${som(Number(c.base))} so‘m, sizga ${COMMISSION_PCT}%`
+          : `↩️ <b>−${som(amount)} so‘m</b>\n${who ? `${esc(who)} · ` : ""}oilaga pul qaytarildi — hisobingizdan chiqarildi`,
+      });
+      result.deals++;
+    }
+  }
+
   // The working day starts: each operator hears how many calls and meetings he has (instead of the old list of
   // twenty leads with phones that went to everyone). Once a day, Mon–Sat, at 13:00.
-  const local = new Date(nowMs + TZ_MS);
   if (live && local.getUTCDay() !== 0 && local.getUTCHours() === WORK_FROM) {
     const today = tday(nowMs);
     const { data: sent } = await db.from("operator_settings").select("value").eq("key", "daily").maybeSingle();
