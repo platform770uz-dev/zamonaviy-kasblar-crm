@@ -204,7 +204,10 @@ const send = (chatId: number, text: string, extra: Row = {}) =>
   tg("sendMessage", { chat_id: chatId, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...extra });
 const inline = (rows: Row[][]) => ({ reply_markup: { inline_keyboard: rows } });
 const cb = (text: string, data: string) => ({ text, callback_data: data });
-const app = (text: string, hash = "") => ({ text, web_app: { url: APP_URL + hash } });
+// A button that opens the Mini App on a given screen: app("…", "#wallet") → …/sik-lite/?go=wallet. The screen travels
+// as a query parameter, not as the URL fragment: Telegram writes its own launch data into the fragment.
+const appUrl = (go = "") => { const screen = go.replace(/^#/, ""); return screen ? `${APP_URL}?go=${encodeURIComponent(screen)}` : APP_URL; };
+const app = (text: string, go = "") => ({ text, web_app: { url: appUrl(go) } });
 const answer = (cq: Row, text = "") => tg("answerCallbackQuery", { callback_query_id: cq.id, text });
 
 // ---------- settings and people ----------
