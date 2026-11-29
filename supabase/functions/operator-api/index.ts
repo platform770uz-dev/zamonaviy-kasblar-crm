@@ -558,11 +558,14 @@ const profileButton = (label: string, tab = "") => ({ inline_keyboard: [[{ text:
 async function apiPayout(me: Who, body: Row) {
   const id = operatorId(body.id);
   const note = text(body.note, 200);
+  // the sum the owner saw on the screen: a balance that changed meanwhile is not paid out
+  const expect = body.expect === undefined || body.expect === null || body.expect === "" ? null : Math.round(Number(body.expect));
+  if (expect !== null && !Number.isSafeInteger(expect)) throw new HttpError(400, "amount");
   const out = dryOut();
-  if (out) { out.push({ method: "operator_pay_out", operator: id, note }); return { amount: 0, paid_rows: 0 }; }
-  const { data, error } = await db.rpc("operator_pay_out", { p_operator: id, p_by: me.id, p_note: note || null });
+  if (out) { out.push({ method: "operator_pay_out", operator: id, note, expect }); return { amount: 0, paid_rows: 0 }; }
+  const { data, error } = await db.rpc("operator_pay_out", { p_operator: id, p_by: me.id, p_note: note || null, p_expect: expect });
   if (error) throw new Error(`payout ${error.code}`);
-  if (!data?.ok) throw new HttpError(409, "nothing");
+  if (!data?.ok) throw new HttpError(409, data?.error === "balance_changed" ? "balance_changed" : "nothing");
   await tg("sendMessage", {
     chat_id: id, parse_mode: "HTML", reply_markup: profileButton("👤 Profilni ochish", "deals"),
     text: [`💸 <b>${som(Number(data.amount))} so‘m to‘landi</b>`, "Rahbar ishlab topgan pulingizni to‘langan deb belgiladi.", note ? `Izoh: ${esc(note)}` : ""].filter(Boolean).join("\n"),
