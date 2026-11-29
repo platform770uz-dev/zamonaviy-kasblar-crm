@@ -7,6 +7,11 @@
 // Очередь пополняют meta-yba-webhook (лиды) и teachnova-bot (результаты звонков и напоминания). pg_cron (задача operator-notify-deliver,
 // каждую минуту пн–сб 08:00–13:59 UTC) вызывает POST ?deliver=1 с x-crm-secret = crm_maxfiy.tg_ichki.
 // Токен бота операторов — секрет EDUTEACH_BOT_TOKEN (общий с eduteach-bot).
+// Профиль оператора (operator_settings.profile.live = true, решения владельца 2026-11-29): лид принадлежит оператору,
+// который его взял, и каждый видит только своё. Поэтому новый лид уходит без телефона, с кнопкой «Olish» (открывает
+// профиль и берёт лид; кто первый — того и лид); повторная заявка по взятому лиду — только его оператору; результаты
+// звонков, напоминания о перезвоне и общий список на день операторам не уходят (свои звонки оператор видит в профиле,
+// утреннюю сводку шлёт operator-api). Пока профиль выключен, всё работает по-старому.
 import { createClient } from "npm:@supabase/supabase-js@2.117.2";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "", { auth: { persistSession: false } });
@@ -22,6 +27,8 @@ const MAX_ATTEMPTS = 5;
 const KEEP_DAYS = 7; // более старые события не шлём: очередь могла простоять из-за сбоя
 const LATE_MS = 10 * 60 * 1000; // если событие ждало дольше, в сообщении пишем, когда оно пришло
 const PAUSE_MS = 250; // пауза между сообщениями (лимиты Telegram)
+const PROFILE_URL = "https://platform770uz-dev.github.io/operator-skript/profil/"; // Mini App «Profil» оператора
+const LEADS_TAB = "20b419be-7a75-4051-9993-6c755c4a5d68"; // вкладка CRM «Загрузка лидов через Excel»
 
 function isWorkingTime(nowMs: number): boolean {
   const local = new Date(nowMs + TASHKENT_OFFSET_MS);
@@ -103,14 +110,14 @@ function messageText(kind: string, p: Record<string, unknown>, ru: boolean, nowM
 
 // ok — доставлено; gone — повтор не поможет (оператор заблокировал бота, чат не найден);
 // retry — временный сбой; slow — Telegram просит подождать (429), прерываем этот вызов.
-async function sendToOperator(chatId: number, text: string): Promise<"ok" | "gone" | "retry" | "slow"> {
+async function sendToOperator(chatId: number, text: string, markup?: Record<string, unknown>): Promise<"ok" | "gone" | "retry" | "slow"> {
   const token = Deno.env.get("EDUTEACH_BOT_TOKEN") ?? "";
   if (!token) return "retry";
   try {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true } }),
+      body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true }, ...(markup ? { reply_markup: markup } : {}) }),
       signal: AbortSignal.timeout(10000),
     });
     const result = await response.json().catch(() => ({}));
@@ -137,8 +144,45 @@ async function callbackStillPlanned(p: Record<string, unknown>): Promise<boolean
   return !!record && Number.isFinite(planned) && Math.abs(planned - dueMs) <= 1000;
 }
 
+// ---------- Профиль оператора ----------
+async function profileLive(): Promise<boolean> {
+  const { data } = await sb.from("operator_settings").select("value").eq("key", "profile").maybeSingle();
+  return (data?.value as Record<string, unknown> | undefined)?.live === true;
+}
+const digits9 = (value: unknown) => String(value ?? "").replace(/\D/g, "").slice(-9);
+// Лид из сообщения в списке CRM (по record_id или по телефону) и оператор, который его держит. null — такого лида
+// в списке нет (например, родитель из бота Super Intellekt Kids): сообщение уходит по-старому.
+async function leadTarget(p: Record<string, unknown>): Promise<{ id: string; holder: number | null } | null> {
+  let id = str(p.record_id, 64);
+  if (!/^[0-9a-f-]{36}$/.test(id)) {
+    id = "";
+    const key = digits9(p.phone);
+    if (key.length === 9) {
+      const { data } = await sb.from("custom_records").select("id,values").eq("tab_id", LEADS_TAB).order("updated_at", { ascending: false }).limit(1000);
+      const found = (data ?? []).find((row) => digits9((row.values as Record<string, unknown> | null)?.["Телефон"]) === key);
+      if (found) id = String(found.id);
+    }
+  }
+  if (!id) return null;
+  const { data: record } = await sb.from("custom_records").select("id").eq("id", id).eq("tab_id", LEADS_TAB).maybeSingle();
+  if (!record) return null;
+  const { data: claim } = await sb.from("operator_lead_claims").select("operator_id").eq("record_id", id).is("released_at", null).maybeSingle();
+  return { id, holder: claim ? Number(claim.operator_id) : null };
+}
+// Новый лид для профиля: без телефона — он откроется тому, кто взял. По-узбекски, как весь профиль.
+function profileLeadText(p: Record<string, unknown>, mine: boolean, nowMs: number): string {
+  const atMs = Date.parse(str(p.at, 40));
+  const lines = [mine ? "🔁 Sizning lidingiz qayta ariza qoldirdi" : "🆕 Yangi lid", `👤 ${str(p.name, 160) || "Ismsiz"}`];
+  if (str(p.form, 160)) lines.push(`📋 ${str(p.form, 160)}`);
+  if (!mine && p.repeat === true) lines.push("🔁 Qayta ariza");
+  if (Number.isFinite(atMs) && nowMs - atMs > LATE_MS) lines.push(`🕐 Kelgan vaqti: ${tashkentTime(str(p.at, 40))}`);
+  lines.push("", mine ? "Tezroq qo‘ng‘iroq qiling." : "Kim birinchi olsa — lid o‘shaniki. Telefon raqami olgandan keyin ochiladi.");
+  return lines.join("\n");
+}
+
 async function deliver(nowMs = Date.now()) {
   if (!isWorkingTime(nowMs)) return { ok: true, working_time: false };
+  const live = await profileLive();
   const nowIso = new Date(nowMs).toISOString();
   await sb.from("operator_notifications").update({ status: "expired" })
     .eq("status", "pending").lt("created_at", new Date(nowMs - KEEP_DAYS * 86400000).toISOString());
@@ -172,11 +216,34 @@ async function deliver(nowMs = Date.now()) {
       skipped++;
       continue;
     }
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    let recipients = operators;
+    let build = (ru: boolean): { text: string; markup?: Record<string, unknown> } => ({ text: messageText(String(item.kind), payload, ru, nowMs) });
+    if (live) {
+      if (item.kind !== "lead") {
+        await sb.from("operator_notifications").update({ status: "skipped", last_error: "profile is live: operators see their own leads in the profile" }).eq("id", item.id);
+        skipped++;
+        continue;
+      }
+      const target = await leadTarget(payload);
+      if (target) {
+        const mine = target.holder !== null;
+        if (mine) recipients = operators.filter((op) => op.chatId === target.holder);
+        if (!recipients.length) {
+          await sb.from("operator_notifications").update({ status: "skipped", last_error: "the lead's holder is not an active operator" }).eq("id", item.id);
+          skipped++;
+          continue;
+        }
+        const markup = { inline_keyboard: [[{ text: mine ? "📞 Lidni ochish" : "✋ Olish", web_app: { url: `${PROFILE_URL}?${mine ? "lead" : "take"}=${target.id}` } }]] };
+        build = () => ({ text: profileLeadText(payload, mine, nowMs), markup });
+      }
+    }
     const done = new Set((Array.isArray(item.sent_to) ? item.sent_to : []).map(Number)); // кому уже ушло — повторно не шлём
     let gone = 0, again = 0, slow = false;
-    for (const op of operators) {
+    for (const op of recipients) {
       if (done.has(op.chatId)) continue;
-      const result = await sendToOperator(op.chatId, messageText(String(item.kind), (item.payload ?? {}) as Record<string, unknown>, op.ru, nowMs));
+      const message = build(op.ru);
+      const result = await sendToOperator(op.chatId, message.text, message.markup);
       messages++;
       if (result === "ok") done.add(op.chatId);
       else if (result === "gone") gone++;
@@ -197,7 +264,7 @@ async function deliver(nowMs = Date.now()) {
     else retry++;
     if (slow) break;
   }
-  return { ok: true, working_time: true, due: due?.length ?? 0, sent, skipped, retry, failed, messages };
+  return { ok: true, working_time: true, profile_live: live, due: due?.length ?? 0, sent, skipped, retry, failed, messages };
 }
 
 function safeEqual(a: string, b: string) {
