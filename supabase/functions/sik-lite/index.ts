@@ -1444,7 +1444,8 @@ async function tick() {
       evening ? db.from("sik_dz").select("child_id").eq("day", today).limit(1000) : Promise.resolve({ data: [] }),
     ]);
     const skip = new Set([...(sent ?? []), ...(doneToday ?? [])].map((r: Row) => r.child_id));
-    const due = (kids ?? []).filter((c: Row) => childOpen(c, now) && !skip.has(c.id)).slice(0, 150);
+    // A child opened in the last 3 hours just heard «Super Ayiq uyg‘ondi» — no «uxlab qoldi» the same evening.
+    const due = (kids ?? []).filter((c: Row) => childOpen(c, now) && !skip.has(c.id) && !(evening && Date.parse(c.updated_at) > now - 3 * 3600_000)).slice(0, 150);
     const week = monday && due.length ? await totals(due.map((c: Row) => c.id), iso(now - 7 * 86400000)) : {};
     for (const c of due) {
       if (!(await claimChild(c.id, kind))) continue;
