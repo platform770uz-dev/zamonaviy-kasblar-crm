@@ -1,6 +1,15 @@
-// sik-teacher — the teacher's profile of Super Intellekt Kids: the Mini App «Ustoz profili» of @SuperIntellektBot
-// (page yba-public-miniapp/sik-lite/ustoz/). The owner's decision of 2026-11-30: a teacher gets 20% from each of his
-// students, sees his balance the way an operator does, and sees his students.
+// sik-teacher — the teachers of Super Intellekt Kids: their own Telegram bot and its Mini App «Ustoz profili» (page
+// yba-public-miniapp/sik-lite/ustoz/). The owner's decisions of 2026-11-30: a teacher gets 20% from each of his
+// students, sees his balance the way an operator does, and sees his students; then — a bot of their own for the
+// teachers, with the profile, the lessons and «Keldi»; a teacher presses Start and sends his phone, the owner accepts
+// him with a button in the same bot; the owner manages the teachers there too.
+//
+// The teachers' bot (secret SIK_TEACHER_BOT_TOKEN; webhook = this function, ?setup=1 sets it up): /start, the phone,
+// the request to the owners with «Tasdiqlash / Rad etish», the profile button. The page also opens from «Boshqaruv» of
+// @SuperIntellektBot (SIK_LITE_BOT_TOKEN), so the Mini App data of both bots is accepted. Until the teachers' bot has
+// a token, the messages go through @SuperIntellektBot as before. The lessons, «Keldi» and the teacher's report stay in
+// sik-lite (they award points, write the CRM and message the parent): the page asks them through here, and this
+// function calls sik-lite as that teacher by its internal door (x-crm-secret + x-selftest-as).
 //
 // The money is counted by the database, not here. The trigger sik_money_teacher_share on the families' so'm ledger
 // (sik_money) remembers every started month of a child who has a teacher (sik_teacher_months) and credits the
@@ -9,8 +18,9 @@
 // the students, tells the teacher about new so'm, and gives the owner his tools: who teaches whom, «To‘landi», a
 // correction, the share in percent.
 //
-// Doors: /api/<action> — the Mini App; header x-telegram-init-data signed with SIK_LITE_BOT_TOKEN; an active member of
-// sik_staff (teacher or admin) or an owner (tg_chatlar). ?tick=1 — pg_cron job sik-teacher-tick, x-crm-secret =
+// Doors: /api/<action> — the Mini App; header x-telegram-init-data signed by either bot; an active member of
+// sik_staff (teacher or admin) or an owner (tg_chatlar). A POST without ?tick, ?setup or /api/ is the bot's webhook
+// (header x-telegram-bot-api-secret-token). ?setup=1|0 — set up the bot (0 only reports). ?tick=1 — pg_cron job sik-teacher-tick, x-crm-secret =
 // crm_maxfiy.tg_ichki: tells the teachers about the rows credited since the last run (8:00–21:00), sends each teacher
 // the evening list of his students without homework for two days (20:00), and on the 1st of the month gives the
 // owners the list of what each teacher is owed (from 10:00). The owner confirmed these rules in a survey on 2026-11-30.
@@ -20,10 +30,15 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-const BOT_TOKEN = (Deno.env.get("SIK_LITE_BOT_TOKEN") ?? "").trim();
+const SIK_TOKEN = (Deno.env.get("SIK_LITE_BOT_TOKEN") ?? "").trim(); // @SuperIntellektBot: its «Boshqaruv» opens the same page
+const TEACHER_TOKEN = (Deno.env.get("SIK_TEACHER_BOT_TOKEN") ?? "").trim(); // the teachers' own bot
+// Messages go through the teachers' bot once its token is set; until then through @SuperIntellektBot, as before.
+const BOT_TOKEN = TEACHER_TOKEN || SIK_TOKEN;
 const SUPA_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const FN_URL = `${SUPA_URL}/functions/v1/sik-teacher`;
+const SIK_API = `${SUPA_URL}/functions/v1/sik-lite/api/`;
 const APP_URL = "https://platform770uz-dev.github.io/yba-public-miniapp/sik-lite/ustoz/";
-const BOT = "SuperIntellektBot";
+const BOT = "SuperIntellektBot"; // the parents' bot
 const ORIGINS = new Set(["https://platform770uz-dev.github.io", "http://localhost:8766", "http://127.0.0.1:8766"]);
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const TZ_MS = 5 * HOUR; // Asia/Tashkent, UTC+5 all year
@@ -146,8 +161,14 @@ async function route(req: Request, url: URL, origin: string): Promise<Response> 
       const out = dryOut();
       return json({ ...result, ...(out ? { out } : {}) });
     }
+    if (url.searchParams.has("setup")) {
+      if (!(await isInternal(req))) throw new HttpError(403, "forbidden");
+      const result = await setup(url.searchParams.get("setup") === "1");
+      const out = dryOut();
+      return json({ ...result, ...(out ? { out } : {}) });
+    }
     if (apiAt >= 0) return await api(req, parts[apiAt + 1] ?? "", origin);
-    throw new HttpError(404, "not_found");
+    return await webhook(req);
   } catch (error) {
     if (error instanceof HttpError) return json({ ok: false, error: error.code }, error.status, origin);
     console.error("sik-teacher failed", String(error).slice(0, 200));
@@ -156,13 +177,15 @@ async function route(req: Request, url: URL, origin: string): Promise<Response> 
   }
 }
 
-// ---------- Telegram (the Super Intellekt Kids bot) ----------
-async function tg(method: string, body: Row): Promise<Row> {
+// ---------- Telegram ----------
+// tg() speaks as the teachers' bot (as @SuperIntellektBot until that bot has a token); tgWith() picks the bot.
+const tg = (method: string, body: Row) => tgWith(BOT_TOKEN, method, body);
+async function tgWith(token: string, method: string, body: Row): Promise<Row> {
   const out = dryOut();
-  if (out) { out.push({ method, ...body }); return { ok: true, result: { message_id: out.length } }; }
-  if (!BOT_TOKEN) return { ok: false, description: "no_token" };
+  if (out) { out.push({ method, ...(token !== BOT_TOKEN ? { via: "sik" } : {}), ...body }); return { ok: true, result: { message_id: out.length } }; }
+  if (!token) return { ok: false, description: "no_token" };
   try {
-    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+    const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
     });
     const j = await r.json().catch(() => ({ ok: false, description: `http ${r.status}` }));
@@ -174,20 +197,43 @@ async function tg(method: string, body: Row): Promise<Row> {
   }
 }
 const profileButton = (label: string, tab = "") => ({ inline_keyboard: [[{ text: label, web_app: { url: tab ? `${APP_URL}?tab=${tab}` : APP_URL } }]] });
-const say = (chatId: number, lines: string[], label: string, tab = "") =>
-  tg("sendMessage", { chat_id: chatId, text: lines.filter(Boolean).join("\n"), parse_mode: "HTML", link_preview_options: { is_disabled: true }, reply_markup: profileButton(label, tab) });
+const sayRaw = (token: string, chatId: number, lines: string[], label: string, tab = "") =>
+  tgWith(token, "sendMessage", { chat_id: chatId, text: lines.filter(Boolean).join("\n"), parse_mode: "HTML", link_preview_options: { is_disabled: true }, reply_markup: profileButton(label, tab) });
+const say = (chatId: number, lines: string[], label: string, tab = "") => sayRaw(BOT_TOKEN, chatId, lines, label, tab);
+// An owner hears it in the teachers' bot; one who has not pressed Start there yet, in @SuperIntellektBot (the same
+// page opens from both).
+async function sayOwner(chatId: number, lines: string[], label: string, tab = ""): Promise<boolean> {
+  const r = await say(chatId, lines, label, tab);
+  if (r.ok || !TEACHER_TOKEN || !SIK_TOKEN) return !!r.ok;
+  const t = await teacherBot();
+  const hint = t ? `\n\n<i>Bu xabarlar endi @${esc(t)} botida — u yerda bir marta Start bosing.</i>` : "";
+  return !!(await sayRaw(SIK_TOKEN, chatId, [...lines, hint], label, tab)).ok;
+}
+// The teachers' bot's username, written by ?setup (null until the bot is set up).
+let botMemo: { at: number; name: string | null } | null = null;
+async function teacherBot(): Promise<string | null> {
+  if (botMemo && Date.now() - botMemo.at < 60000) return botMemo.name;
+  const { data } = await db.from("sik_settings").select("value").eq("key", "teacher_bot").maybeSingle();
+  botMemo = { at: Date.now(), name: TEACHER_TOKEN && data?.value?.username ? String(data.value.username) : null };
+  return botMemo.name;
+}
 
 // ---------- who is asking ----------
-// The Mini App data Telegram signed for the Super Intellekt Kids bot (the same check as in sik-lite).
-async function verifyInit(initData: string): Promise<Row | null> {
-  if (!BOT_TOKEN || !initData || initData.length > 8192) return null;
+// The Mini App data Telegram signed for one of the two bots (the same check as in sik-lite): the user and the bot.
+async function verifyInit(initData: string): Promise<{ user: Row; from: "teacher_bot" | "sik" } | null> {
+  if (TEACHER_TOKEN) { const user = await verifyWith(TEACHER_TOKEN, initData); if (user) return { user, from: "teacher_bot" }; }
+  if (SIK_TOKEN) { const user = await verifyWith(SIK_TOKEN, initData); if (user) return { user, from: "sik" }; }
+  return null;
+}
+async function verifyWith(token: string, initData: string): Promise<Row | null> {
+  if (!token || !initData || initData.length > 8192) return null;
   const params = new URLSearchParams(initData);
   const hash = params.get("hash") ?? "";
   if (!/^[0-9a-f]{64}$/.test(hash)) return null;
   const pairs: [string, string][] = [];
   params.forEach((v, k) => { if (k !== "hash") pairs.push([k, v]); });
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  const secret = await hmac(enc.encode("WebAppData"), enc.encode(BOT_TOKEN));
+  const secret = await hmac(enc.encode("WebAppData"), enc.encode(token));
   const sign = async (skip: string[]) => hex(await hmac(secret, enc.encode(pairs.filter((p) => !skip.includes(p[0])).map((p) => `${p[0]}=${p[1]}`).join("\n"))));
   if (!constEq(await sign([]), hash) && !constEq(await sign(["signature"]), hash)) return null;
   const authDate = Number(params.get("auth_date"));
@@ -219,15 +265,18 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
   const raw = await req.text();
   if (raw.length > 20000) throw new HttpError(413, "size");
   let me: Who;
+  let from: "teacher_bot" | "sik" = TEACHER_TOKEN ? "teacher_bot" : "sik"; // which bot opened the page
   const as = Number(req.headers.get("x-selftest-as"));
   if (internal && Number.isSafeInteger(as) && as > 0) {
     const role = req.headers.get("x-selftest-role");
     me = { id: as, role: role === "owner" ? "owner" : role === "admin" ? "admin" : "teacher", name: "Selftest" };
+    if (req.headers.get("x-selftest-from") === "sik") from = "sik";
   } else {
-    const user = await verifyInit(req.headers.get("x-telegram-init-data") ?? "");
-    if (!user) throw new HttpError(401, "init_data");
-    const found = await whoIs(Number(user.id));
-    if (!found.who) return json({ ok: false, error: "no_access", status: found.status }, 403, origin);
+    const signed = await verifyInit(req.headers.get("x-telegram-init-data") ?? "");
+    if (!signed) throw new HttpError(401, "init_data");
+    from = signed.from;
+    const found = await whoIs(Number(signed.user.id));
+    if (!found.who) return json({ ok: false, error: "no_access", status: found.status, bot: await teacherBot() }, 403, origin);
     me = found.who;
   }
   let body: Row = {};
@@ -235,11 +284,17 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
   if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
   const owner = () => { if (me.role !== "owner") throw new HttpError(403, "forbidden"); };
   const ACTIONS: Record<string, () => Promise<Row>> = {
-    state: () => apiState(me),
+    state: () => apiState(me, from),
     income: () => apiIncome(me),
     student: () => apiStudent(me, body),
-    // the owner: every teacher, who teaches whom, payouts, corrections, the share
+    // the lessons, «Keldi» and the report after a trial lesson: sik-lite does them, asked as this teacher
+    lessons: () => sikProxy(me, "lessons", {}),
+    lesson: () => sikProxy(me, "lesson", { id: String(body.id ?? "") }),
+    attend: () => sikProxy(me, "attend", { code: String(body.code ?? ""), present: body.present === true }),
+    report: () => sikProxy(me, "report", { code: String(body.code ?? ""), ratings: body.ratings, comment: String(body.comment ?? "").slice(0, 600) }),
+    // the owner: every teacher, who teaches whom, payouts, corrections, the share, the requests
     teachers: async () => { owner(); return await apiTeachers(); },
+    staff_decide: async () => { owner(); return await apiStaffDecide(me, body); },
     teacher: async () => { owner(); return await apiTeacher(body); },
     assign: async () => { owner(); return await apiAssign(me, body); },
     payout: async () => { owner(); return await apiPayout(me, body); },
@@ -345,12 +400,14 @@ async function lessonsOf(teacher: number, nowMs: number) {
   }));
 }
 
-async function apiState(me: Who) {
+// from = the bot that opened the page; bot = where a new teacher presses Start (the teachers' bot once it is set up).
+async function apiState(me: Who, from: string) {
   const nowMs = Date.now();
   const mine = { id: me.id, name: me.name, role: me.role };
-  if (me.role === "owner") return { me: mine, pct: await pctNow(), money: { ...NO_MONEY }, students: [], lessons: [], bot: BOT, now: iso(nowMs) };
+  const bots = { from, bot: (await teacherBot()) ?? BOT, teacher_bot: await teacherBot(), parents_bot: BOT };
+  if (me.role === "owner") return { me: mine, pct: await pctNow(), money: { ...NO_MONEY }, students: [], lessons: [], ...bots, now: iso(nowMs) };
   const [links, money, pct, lessons] = await Promise.all([linksOf(me.id), moneyOf(me.id, nowMs), pctNow(), lessonsOf(me.id, nowMs)]);
-  return { me: mine, pct, money, students: await studentViews(links, nowMs), lessons, bot: BOT, now: iso(nowMs) };
+  return { me: mine, pct, money, students: await studentViews(links, nowMs), lessons, ...bots, now: iso(nowMs) };
 }
 async function apiIncome(me: Who) {
   const nowMs = Date.now();
@@ -393,7 +450,7 @@ async function apiTeachers() {
     teacherRows(), pctNow(),
     pages((from, to) => db.from("sik_children").select("id,parent_id,name,age,status").order("created_at").order("id").range(from, to)),
     pages((from, to) => db.from("sik_teacher_students").select("child_id,teacher_id").order("child_id").range(from, to)),
-    db.from("sik_staff").select("telegram_id", { count: "exact", head: true }).eq("status", "pending").then((r: Row) => r.count ?? 0),
+    db.from("sik_staff").select("telegram_id,name,username,phone,created_at").eq("status", "pending").order("created_at").limit(50).then((r: Row) => r.data ?? []),
   ]);
   const parents = await byIds("sik_parents", "telegram_id,parent_name,tg_name", "telegram_id", [...new Set(kids.map((k) => Number(k.parent_id)))]);
   const parentById = new Map<number, Row>(parents.map((p) => [Number(p.telegram_id), p]));
@@ -406,7 +463,12 @@ async function apiTeachers() {
       status: text(k.status, 20) || "new", parent: text(p.parent_name || p.tg_name, 80), teacher_id: teacherOf.get(String(k.id)) ?? null,
     };
   }).sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || a.name.localeCompare(b.name));
-  return { pct, teachers: rows.map(teacherView), children, requests };
+  // the people who pressed Start in the teachers' bot (or sent /ustoz) and wait for the owner
+  const pending = (requests as Row[]).map((s) => ({
+    id: Number(s.telegram_id), name: text(s.name, 80) || (s.username ? `@${text(s.username, 60)}` : `№${s.telegram_id}`),
+    username: text(s.username, 60), phone: text(s.phone, 40), at: String(s.created_at),
+  }));
+  return { pct, teachers: rows.map(teacherView), children, requests: pending.length, pending, bot: (await teacherBot()) ?? BOT };
 }
 async function teacherCard(id: number) {
   const row = (await teacherRows()).find((r) => Number(r.teacher_id) === id);
@@ -492,6 +554,197 @@ async function apiPct(me: Who, body: Row) {
   const { error } = await db.from("sik_settings").upsert({ key: "teacher", value: { pct }, updated_at: iso(Date.now()), updated_by: me.id }, { onConflict: "key" });
   if (error) throw new Error(`pct ${error.code}`);
   return { pct };
+}
+
+// ---------- the lessons: asked from sik-lite as this teacher ----------
+// sik-lite keeps the lessons, «Keldi» and the report after a trial lesson (points for the child, the CRM, the report to
+// the parent in @SuperIntellektBot). The page asks here; this function calls sik-lite by its internal door as the
+// teacher (x-crm-secret + x-selftest-as), and sik-lite checks his role in sik_staff itself. A dry call stays dry there.
+async function internalKey(): Promise<string> {
+  if (!internalSecret) {
+    const { data, error } = await db.from("crm_maxfiy").select("qiymat").eq("kalit", "tg_ichki").maybeSingle();
+    if (error) throw new Error(`secret ${error.code}`);
+    internalSecret = String(data?.qiymat ?? "");
+  }
+  if (!internalSecret) throw new Error("no internal secret");
+  return internalSecret;
+}
+async function sikProxy(me: Who, action: string, payload: Row): Promise<Row> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", "x-crm-secret": await internalKey(), "x-selftest-as": String(me.id) };
+  if (dryOut()) headers["x-selftest-dry"] = "1";
+  let r: Response;
+  try {
+    r = await fetch(SIK_API + action, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(25000) });
+  } catch {
+    throw new HttpError(502, "sik");
+  }
+  const j = await r.json().catch(() => ({ ok: false, error: `http ${r.status}` }));
+  if (!j || j.ok !== true) throw new HttpError(r.status >= 400 && r.status < 500 ? r.status : 502, text(j?.error ?? "sik", 40));
+  const { ok: _ok, out, ...rest } = j;
+  if (Array.isArray(out)) dryOut()?.push(...out.map((o: Row) => ({ via: "sik-lite", ...o })));
+  return rest;
+}
+
+// ---------- the teachers' bot: Start, the phone, the owner's decision ----------
+const DESCRIPTION = "Super Intellekt Kids ustozlari uchun: o‘quvchilaringiz, darslar va «Keldi», daromadingiz (har bir o‘qish oyidan ulush).\n\nStart bosing va raqamingizni yuboring — rahbar tasdiqlagach, profil ochiladi.";
+const SHORT_DESCRIPTION = "Super Intellekt Kids ustozlari boti: o‘quvchilar, darslar, daromad.";
+const phoneKeyboard = { keyboard: [[{ text: "📱 Raqamni yuborish", request_contact: true }]], resize_keyboard: true, one_time_keyboard: true };
+const decideButtons = (id: number, prefix = "T") => ({ inline_keyboard: [[{ text: "✅ Tasdiqlash", callback_data: `${prefix}:OK:${id}` }, { text: "❌ Rad etish", callback_data: `${prefix}:NO:${id}` }]] });
+const hookSecret = async () => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(`sik-teacher-webhook:${TEACHER_TOKEN}`))));
+function requestText(s: Row) {
+  const name = esc(text(s.name, 80) || "Ismsiz") + (s.username ? ` (@${esc(text(s.username, 60))})` : "");
+  return ["👩‍🏫 <b>Yangi ustoz so‘rovi</b>", name, s.phone ? `📞 ${esc(text(s.phone, 40))}` : "", "", "Tasdiqlasangiz, u o‘quvchilari, darslari va daromadini ko‘radi."].join("\n");
+}
+async function ownerIds(): Promise<number[]> {
+  const { data, error } = await db.from("tg_chatlar").select("chat_id").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+  if (error) throw new Error(`owners ${error.code}`);
+  return (data ?? []).map((r: Row) => Number(r.chat_id)).filter((n: number) => Number.isSafeInteger(n) && n > 0);
+}
+// The Telegram webhook of the teachers' bot (the secret header is derived from its token).
+async function webhook(req: Request): Promise<Response> {
+  if (!(await isInternal(req))) {
+    const got = req.headers.get("x-telegram-bot-api-secret-token") ?? "";
+    if (!TEACHER_TOKEN || !constEq(got, await hookSecret())) return new Response("forbidden", { status: 403 });
+  }
+  const update = await req.json().catch(() => null);
+  if (update && typeof update === "object") {
+    try {
+      await onUpdate(update);
+    } catch (error) {
+      console.error("update failed", String(error).slice(0, 200));
+      dryOut()?.push({ error: String(error).slice(0, 300) });
+    }
+  }
+  const out = dryOut();
+  return json(out ? { ok: true, out } : { ok: true });
+}
+async function onUpdate(u: Row) {
+  if (u.callback_query) return await onCallback(u.callback_query);
+  const m = u.message;
+  if (!m?.from || m.chat?.type !== "private" || m.from.is_bot) return;
+  const id = Number(m.from.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return;
+  const found = await whoIs(id);
+  if (found.who?.role === "owner") return await welcomeOwner(id);
+  if (found.who) return await welcomeTeacher(id, false);
+  if (m.contact) return await onContact(m);
+  if (found.status === "pending") return await tg("sendMessage", { chat_id: id, text: "So‘rovingiz rahbarga yuborilgan — tasdiqlashini kuting 🙏" });
+  const first = text(m.from.first_name, 40);
+  return await tg("sendMessage", {
+    chat_id: id, parse_mode: "HTML", reply_markup: phoneKeyboard,
+    text: `Assalomu alaykum${first ? `, ${esc(first)}` : ""}! 👋\nBu — <b>Super Intellekt Kids</b> ustozlari boti: o‘quvchilaringiz, darslar va «Keldi», daromadingiz.\n\nKirish uchun pastdagi «📱 Raqamni yuborish» tugmasini bosing — so‘rovingiz rahbarga boradi.`,
+  });
+}
+// The profile for a teacher: a message with the button, and the same page in the menu button of his chat.
+async function welcomeTeacher(id: number, fresh: boolean) {
+  await tg("sendMessage", {
+    chat_id: id, parse_mode: "HTML", reply_markup: profileButton("👤 Profil"),
+    text: fresh
+      ? "✅ <b>Tasdiqlandi!</b> Endi siz Super Intellekt Kids ustozisiz.\nO‘quvchilaringiz, darslar va «Keldi», daromadingiz — «👤 Profil» tugmasida."
+      : "👤 <b>Ustoz profili</b>: o‘quvchilaringiz, darslar va «Keldi», daromadingiz — pastdagi tugmada.",
+  });
+  if (TEACHER_TOKEN) await tg("setChatMenuButton", { chat_id: id, menu_button: { type: "web_app", text: "Profil", web_app: { url: APP_URL } } });
+}
+// The owner: the management page, and the requests that wait for him.
+async function welcomeOwner(id: number) {
+  await tg("sendMessage", {
+    chat_id: id, parse_mode: "HTML", reply_markup: profileButton("👩‍🏫 Ustozlar"),
+    text: "👩‍🏫 <b>Ustozlar boshqaruvi</b>\nUstozlar, o‘quvchilarni biriktirish, ulush va to‘lovlar — pastdagi tugmada. Ustozlarning so‘rovlari va har oyning 1-sanasidagi to‘lov ro‘yxati shu botga keladi.",
+  });
+  if (TEACHER_TOKEN) await tg("setChatMenuButton", { chat_id: id, menu_button: { type: "web_app", text: "Ustozlar", web_app: { url: APP_URL } } });
+  const { data } = await db.from("sik_staff").select("telegram_id,name,username,phone").eq("status", "pending").order("created_at").limit(10);
+  for (const s of data ?? []) await tg("sendMessage", { chat_id: id, parse_mode: "HTML", text: requestText(s), reply_markup: decideButtons(Number(s.telegram_id)) });
+}
+// The teacher's own phone: his request is written (sik_staff, pending) and goes to the owners.
+async function onContact(m: Row) {
+  const from = m.from, c = m.contact;
+  if (c.user_id && Number(c.user_id) !== Number(from.id)) return await tg("sendMessage", { chat_id: from.id, text: "Iltimos, o‘zingizning raqamingizni yuboring — pastdagi tugma orqali.", reply_markup: phoneKeyboard });
+  const digits = String(c.phone_number ?? "").replace(/\D/g, "");
+  if (digits.length < 9 || digits.length > 15) return await tg("sendMessage", { chat_id: from.id, text: "Raqamni o‘qib bo‘lmadi — pastdagi tugma orqali yana yuboring.", reply_markup: phoneKeyboard });
+  const row = { telegram_id: Number(from.id), name: text([from.first_name, from.last_name].filter(Boolean).join(" "), 80) || null, username: text(from.username, 60) || null, phone: `+${digits}` };
+  const { data: had, error } = await db.from("sik_staff").select("telegram_id").eq("telegram_id", row.telegram_id).maybeSingle();
+  if (error) throw new Error(`staff ${error.code}`);
+  if (dryOut()) dryOut()!.push({ method: "staff_request", ...row, again: !!had });
+  else {
+    const { error: failed } = had
+      ? await db.from("sik_staff").update({ ...row, status: "pending", decided_at: null, decided_by: null }).eq("telegram_id", row.telegram_id)
+      : await db.from("sik_staff").insert({ ...row, role: "teacher", status: "pending" });
+    if (failed) throw new Error(`staff ${failed.code}`);
+  }
+  let told = 0;
+  for (const owner of await ownerIds()) if (await sendRequest(owner, row)) told++;
+  if (!told) console.error("teacher request: no owner reached");
+  await tg("sendMessage", { chat_id: from.id, text: "✅ So‘rov yuborildi. Rahbar tasdiqlagach, shu yerda xabar beramiz.", reply_markup: { remove_keyboard: true } });
+}
+// The request with «Tasdiqlash / Rad etish» in the teachers' bot. An owner who has not pressed Start there yet gets it
+// in @SuperIntellektBot, with the buttons sik-lite already takes (ST:OK / ST:NO).
+async function sendRequest(ownerId: number, s: Row): Promise<boolean> {
+  const r = await tg("sendMessage", { chat_id: ownerId, parse_mode: "HTML", text: requestText(s), reply_markup: decideButtons(Number(s.telegram_id)) });
+  if (r.ok || !TEACHER_TOKEN || !SIK_TOKEN) return !!r.ok;
+  const t = await teacherBot();
+  const hint = t ? `\n\n<i>Ustozlar so‘rovlari endi @${esc(t)} botiga keladi — u yerda bir marta Start bosing.</i>` : "";
+  return !!(await tgWith(SIK_TOKEN, "sendMessage", { chat_id: ownerId, parse_mode: "HTML", text: requestText(s) + hint, reply_markup: decideButtons(Number(s.telegram_id), "ST") })).ok;
+}
+// The owner accepts or rejects a request (a button in the bot or in the page). A request decided before stays as it is.
+async function decideStaff(by: number, id: number, ok: boolean): Promise<{ status: string; changed: boolean }> {
+  const { data: s, error } = await db.from("sik_staff").select("telegram_id,status").eq("telegram_id", id).maybeSingle();
+  if (error) throw new Error(`staff ${error.code}`);
+  if (!s) throw new HttpError(404, "teacher");
+  if (s.status !== "pending") return { status: String(s.status), changed: false };
+  const status = ok ? "active" : "removed";
+  if (dryOut()) dryOut()!.push({ method: "staff_decide", id, status });
+  else {
+    const { error: failed } = await db.from("sik_staff").update({ status, decided_at: iso(Date.now()), decided_by: by }).eq("telegram_id", id).eq("status", "pending");
+    if (failed) throw new Error(`staff ${failed.code}`);
+  }
+  if (ok) await welcomeTeacher(id, true);
+  else await tg("sendMessage", { chat_id: id, text: "So‘rovingiz rad etildi. Savol bo‘lsa, rahbarga murojaat qiling." });
+  return { status, changed: true };
+}
+async function onCallback(cq: Row) {
+  const answer = (t = "") => tg("answerCallbackQuery", { callback_query_id: cq.id, text: t });
+  const m = /^T:(OK|NO):(\d{1,15})$/.exec(String(cq.data ?? ""));
+  if (!m) return await answer();
+  const by = Number(cq.from?.id);
+  if ((await whoIs(by)).who?.role !== "owner") return await answer("Faqat rahbar");
+  const r = await decideStaff(by, Number(m[2]), m[1] === "OK");
+  const mark = r.status === "active" ? (r.changed ? "✅ Tasdiqlandi" : "✅ Tasdiqlangan") : r.status === "removed" ? (r.changed ? "❌ Rad etildi" : "❌ Rad etilgan") : "Ko‘rib chiqilgan";
+  if (cq.message) await tg("editMessageText", { chat_id: cq.message.chat.id, message_id: cq.message.message_id, parse_mode: "HTML", text: `${esc(String(cq.message.text ?? ""))}\n\n${mark}` });
+  return await answer(mark);
+}
+async function apiStaffDecide(me: Who, body: Row) {
+  const id = teacherId(body.id);
+  const r = await decideStaff(me.id, id, body.ok === true);
+  return { id, status: r.status, changed: r.changed };
+}
+// ?setup=1: the webhook, commands, description, and the profile in the menu button of every teacher and owner (the
+// others get it on Start). ?setup=0 only reports. The bot's username is kept in sik_settings.teacher_bot.
+async function setup(apply: boolean) {
+  if (!TEACHER_TOKEN) return { ok: false, error: "SIK_TEACHER_BOT_TOKEN is not set" };
+  const own = (method: string, body: Row) => tgWith(TEACHER_TOKEN, method, body);
+  const me = await own("getMe", {});
+  const info = await own("getWebhookInfo", {});
+  if (me.ok && me.result?.username && !dryOut()) {
+    const { error } = await db.from("sik_settings").upsert({ key: "teacher_bot", value: { username: me.result.username, name: me.result.first_name ?? "" }, updated_at: iso(Date.now()) }, { onConflict: "key" });
+    if (error) throw new Error(`settings ${error.code}`);
+    botMemo = null;
+  }
+  const status: Row = {
+    ok: !!me.ok, username: me.result?.username ?? null, webhook: info.result?.url ?? null, webhookOk: info.result?.url === FN_URL,
+    pending: info.result?.pending_update_count ?? null, lastError: info.result?.last_error_message ?? null,
+  };
+  if (!apply || !me.ok) return status;
+  const hook = await own("setWebhook", { url: FN_URL, secret_token: await hookSecret(), allowed_updates: ["message", "callback_query"], max_connections: 20 });
+  const cmds = await own("setMyCommands", { commands: [{ command: "start", description: "Boshlash" }, { command: "menu", description: "Profil" }] });
+  const desc = await own("setMyDescription", { description: DESCRIPTION });
+  const short = await own("setMyShortDescription", { short_description: SHORT_DESCRIPTION });
+  const [{ data: staff }, owners] = await Promise.all([db.from("sik_staff").select("telegram_id").eq("status", "active"), ownerIds()]);
+  let menus = 0;
+  for (const id of [...new Set([...(staff ?? []).map((s: Row) => Number(s.telegram_id)), ...owners])]) {
+    const r = await own("setChatMenuButton", { chat_id: id, menu_button: { type: "web_app", text: owners.includes(id) ? "Ustozlar" : "Profil", web_app: { url: APP_URL } } });
+    if (r.ok) menus++;
+  }
+  return { ...status, setWebhook: !!hook.ok, commands: !!cmds.ok, description: !!desc.ok, shortDescription: !!short.ok, menus };
 }
 
 // ---------- tick (pg_cron, every 10 minutes while something waits) ----------
@@ -617,7 +870,7 @@ async function tellOwnersList(nowMs: number, result: Record<string, number>) {
   for (const o of owners ?? []) {
     const id = Number(o.chat_id);
     if (!Number.isSafeInteger(id) || id <= 0) continue;
-    await say(id, lines, "👩‍🏫 Ustozlar");
+    await sayOwner(id, lines, "👩‍🏫 Ustozlar");
     result.list++;
   }
 }
