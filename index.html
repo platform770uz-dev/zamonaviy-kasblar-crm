@@ -3,23 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#f7f7f8">
-  <title>Zamonaviy Kasblar — CRM</title>
+  <meta name="theme-color" content="#0D2557">
+  <title>SUPER AYIQ — CRM</title>
+  <link rel="icon" type="image/png" href="./brand/favicon.png">
+  <link rel="apple-touch-icon" href="./brand/favicon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap">
-  <link rel="stylesheet" href="./styles.css?v=polish-33">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="./styles.css?v=polish-34">
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar hidden" id="sidebar">
-      <a class="brand" href="#" aria-label="Zamonaviy Kasblar CRM">
-        <span class="brand-symbol">✳</span><span class="brand-name">Zamonaviy Kasblar</span>
+      <a class="brand" href="#" aria-label="SUPER AYIQ CRM">
+        <img class="brand-avatar" src="./brand/avatar.svg" alt="" width="34" height="34"><img class="brand-word" src="./brand/wordmark-light.svg" alt="SUPER AYIQ" height="17">
       </a>
       <div class="nav-label">РАБОЧЕЕ МЕСТО</div>
       <nav class="side-nav" aria-label="Основные разделы">
         <button class="nav-item" data-view="dashboard" data-excel="1"><span class="nav-icon">▦</span><span>Дашборд</span></button>
         <button class="nav-item" data-view="script" data-excel="1"><span class="nav-icon">§</span><span>Скрипт</span></button>
+        <button class="nav-item hidden" data-view="access" id="navAccess"><span class="nav-icon">⚿</span><span>Доступ</span></button>
         <details class="nav-archive" id="navArchive">
           <summary class="nav-archive-summary"><span class="nav-icon">▤</span><span>Архив</span><span class="nav-archive-arrow" aria-hidden="true">›</span></summary>
           <div class="nav-archive-list" id="navArchiveList">
@@ -39,21 +42,41 @@
 
     <div class="main-column">
       <header class="topbar" id="topbar">
-        <a class="brand mobile-brand" href="#"><span class="brand-symbol">✳</span><span class="brand-name">Zamonaviy Kasblar</span></a>
+        <a class="brand mobile-brand" href="#" aria-label="SUPER AYIQ CRM"><img class="brand-avatar" src="./brand/avatar.svg" alt="" width="30" height="30"><img class="brand-word" src="./brand/wordmark-dark.svg" alt="SUPER AYIQ" height="15"></a>
         <div class="topbar-right"><button class="icon-button hidden" id="newCustomTabMobile" aria-label="Новая вкладка">＋</button><button class="language-switch" id="languageToggle" aria-label="Переключить язык">RU / UZ</button><span class="secure-pill"><i></i> Защищённая CRM</span><button class="icon-button mobile-logout" id="mobileLogoutBtn" aria-label="Выйти">↪</button></div>
       </header>
 
       <section class="login-page" id="loginView">
-        <div class="login-card">
-          <span class="login-mark">✳</span>
-          <p class="eyebrow">ZAMONAVIY KASBLAR DUO</p>
-          <h1>Добро пожаловать в CRM</h1>
-          <p class="subtle">Лиды, звонки, ученики и оплаты в одном месте.</p>
-          <label class="field-label" for="managerPin">PIN руководителя</label>
-          <input class="input-control" id="managerPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="one-time-code" aria-label="PIN руководителя">
-          <button class="button primary full" id="managerPinLoginBtn">Войти как руководитель</button>
-          <p class="login-note">Администраторы входят по личной ссылке из Telegram-бота после одобрения руководителем.</p>
-          <div id="loginMessage" class="message hidden" role="status"></div>
+        <div class="login-hero" aria-hidden="true">
+          <img class="login-hero-word" src="./brand/wordmark-light.svg" alt="">
+          <p class="login-hero-text">Кабинет команды SUPER AYIQ</p>
+          <img class="login-hero-bear" src="./brand/bear.svg" alt="">
+          <div class="login-hero-ground"></div>
+        </div>
+        <div class="login-side">
+          <div class="login-card">
+            <img class="login-avatar" src="./brand/avatar.svg" alt="" width="56" height="56">
+            <div id="loginGreeting">
+              <p class="eyebrow">SUPER AYIQ · KABINET</p>
+              <h1>Добро пожаловать в CRM</h1>
+              <p class="subtle">Лиды, звонки, ученики и оплаты в одном месте.</p>
+            </div>
+            <div class="access-wait hidden" id="accessWait" role="status">
+              <p class="eyebrow">SUPER AYIQ · KABINET</p>
+              <h1 id="accessWaitTitle">Запрос отправлен руководителю</h1>
+              <p class="subtle" id="accessWaitText">Руководитель подтвердит вход в Telegram. Как только он нажмёт «Ruxsat berish», CRM откроется сама.</p>
+              <p class="access-wait-email" id="accessWaitEmail"></p>
+              <button class="button secondary full" id="accessWaitLogout" type="button">Выйти</button>
+            </div>
+            <button class="button google full hidden" id="googleLoginBtn" type="button"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span>Войти через Google</span></button>
+            <div class="pin-login" id="pinLoginBox">
+              <label class="field-label" for="managerPin">PIN руководителя</label>
+              <input class="input-control" id="managerPin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="one-time-code" aria-label="PIN руководителя">
+              <button class="button primary full" id="managerPinLoginBtn">Войти как руководитель</button>
+              <p class="login-note">Администраторы входят по личной ссылке из Telegram-бота после одобрения руководителем.</p>
+            </div>
+            <div id="loginMessage" class="message hidden" role="status"></div>
+          </div>
         </div>
       </section>
 
@@ -81,6 +104,7 @@
 
         <section class="page" id="dashboardPage"></section>
         <section class="page" id="scriptPage"></section>
+        <section class="page" id="accessPage"></section>
 
         <section class="page" id="leadsPage">
           <div class="page-heading"><div><p class="eyebrow">HR</p><h1 data-i18n="hrTitle">Вакансии</h1><p class="subtle" data-i18n="hrSubtitle">Каждая кампания — своя папка. Новая кампания появляется здесь сама.</p></div></div>
@@ -163,9 +187,9 @@
   </main>
 
   <div class="toast hidden" id="toast" role="status"></div>
-  <script>window.SUPABASE_CONFIG={url:"https://uzivivmrixstxjvzkksz.supabase.co",publishableKey:"sb_publishable_8z5WQbInjqHDvigfDSOcuQ_FOq7LQWJ"};</script>
+  <script>window.SUPABASE_CONFIG={url:"https://uzivivmrixstxjvzkksz.supabase.co",publishableKey:"sb_publishable_8z5WQbInjqHDvigfDSOcuQ_FOq7LQWJ",googleLogin:true,pinLogin:true};</script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-  <script type="module" src="./app.js?v=polish-33"></script>
+  <script type="module" src="./app.js?v=polish-34"></script>
   <script type="module" src="./yba-results-panel.js?v=payment-receipt-1"></script>
   <script type="module" src="./intellekt-lab-results.js?v=20261026-2"></script>
   <script type="module" src="./nav-archive.js?v=polish-31"></script>

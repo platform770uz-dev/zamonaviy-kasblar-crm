@@ -2,6 +2,20 @@
 // Перевод применяется только к отображаемому тексту (текстовые узлы и атрибуты placeholder, aria-label, title);
 // данные в базе и логика кода не меняются.
 export const uzPhrases = {
+  // SUPER AYIQ (2026-11-30)
+  "Кабинет команды SUPER AYIQ": "SUPER AYIQ jamoasi kabineti", "Войти через Google": "Google orqali kirish",
+  "Доступ": "Kirish huquqlari", "Этот раздел вам не открыт": "Bu bo‘lim siz uchun ochilmagan",
+  "Запрос отправлен руководителю": "So‘rov rahbarga yuborildi", "Доступ закрыт": "Kirish yopilgan",
+  "Руководитель подтвердит вход в Telegram. Как только он нажмёт «Ruxsat berish», CRM откроется сама.": "Rahbar Telegram’da tasdiqlaydi. U «Ruxsat berish»ni bosishi bilan CRM o‘zi ochiladi.",
+  "Руководитель закрыл вход для этого аккаунта. Если это ошибка — напишите ему.": "Rahbar bu akkaunt uchun kirishni yopgan. Xato bo‘lsa — unga yozing.",
+  "Не удалось открыть вход через Google. Попробуйте ещё раз.": "Google orqali kirishni ochib bo‘lmadi. Qayta urinib ko‘ring.",
+  "Не удалось завершить вход через Google. Попробуйте ещё раз.": "Google orqali kirishni yakunlab bo‘lmadi. Qayta urinib ko‘ring.",
+  "Лиды и ученики": "Lidlar va o‘quvchilar", "Другие вкладки": "Boshqa bo‘limlar", "Ждёт решения": "Qaror kutilmoqda",
+  "Есть доступ": "Ruxsat bor", "Владелец": "Egasi", "Владелец видит все разделы.": "Egasi barcha bo‘limlarni ko‘radi.",
+  "Разрешить": "Ruxsat berish", "Закрыть доступ": "Kirishni yopish", "Разделы сохранены": "Bo‘limlar saqlandi", "Доступ открыт": "Kirish ochildi",
+  "Кто входит в CRM через Google и какие разделы видит. Новые запросы приходят вам в @teachnova_bot.": "CRM’ga Google orqali kim kiradi va qaysi bo‘limlarni ko‘radi. Yangi so‘rovlar sizga @teachnova_bot’da keladi.",
+  "Не удалось загрузить список. Обновите страницу.": "Ro‘yxatni yuklab bo‘lmadi. Sahifani yangilang.",
+  "Пока никто не входил через Google. Сотрудник открывает CRM, нажимает «Войти через Google» — вам приходит запрос в Telegram.": "Hali hech kim Google orqali kirmagan. Xodim CRM’ni ochib, «Google orqali kirish»ni bosadi — sizga Telegram’da so‘rov keladi.",
   // Навигация
   "HR-лиды": "HR arizalari", "Блогеры": "Blogerlar", "Заявки на шоу": "Shou arizalari", "Автопилот": "Avtopilot",
   "Новая вкладка": "Yangi bo‘lim", "Шоу": "Shou", "Ещё": "Yana", "Все разделы": "Barcha bo‘limlar", "Excel-лиды": "Excel lidlar",
@@ -324,6 +338,9 @@ export const uzPhrases = {
 };
 
 export const uzPatterns = [
+  [/^Заходил: (.+)$/, "Kirgan: $1"],
+  [/^Запрос: (.+)$/, "So‘rov: $1"],
+  [/^Вход через Google не завершён: (.+)$/, "Google orqali kirish yakunlanmadi: $1"],
   [/^Новая вакансия · форма …(\d+)$/, "Yangi vakansiya · forma …$1"],
   [/^Напоминание поставлено: (.+)$/, "Eslatma qo‘yildi: $1"],
   [/^Перезвонить · (.+)$/, "Qayta aloqa · $1"],

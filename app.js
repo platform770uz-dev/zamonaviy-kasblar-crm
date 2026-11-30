@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-33";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-34";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -135,7 +135,31 @@ function statusPill(status) {
 // После обновления страницы (F5) возвращаем открытый раздел: запоминаем его в браузере.
 const viewMemoryKey = "crm.lastView.v1";
 const viewMemory = { ready: false };
-const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script"]);
+const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access"]);
+// ---------- Доступ по разделам (вход через Google, с 2026-11-30) ----------
+// state.access — ответ crm_access_me: owner — владелец (всё); legacy — прежний вход по PIN или ссылке из бота
+// (как было до разделов); иначе Google-сотрудник: status approved и разделы sections, которые отметил владелец.
+function isGoogleStaff() { const a = state.access; return Boolean(a && !a.owner && !a.legacy && a.status === "approved"); }
+function canSection(section) {
+  const a = state.access;
+  if (!a || a.owner || a.legacy) return true;
+  return Array.isArray(a.sections) && a.sections.includes(section);
+}
+function canPage(page) {
+  if (page === "dashboard") return state.manager || (isGoogleStaff() && canSection("dashboard"));
+  if (page === "hr") return state.manager || (isGoogleStaff() && canSection("vacancies"));
+  if (page === "script") return canSection("script");
+  if (page === "bloggers" || page === "shows" || page === "autopilot") return canSection("archive");
+  if (page === "access") return Boolean(state.access?.owner);
+  return true;
+}
+function applySectionNav() {
+  document.querySelectorAll(".nav-item[data-view], .mobile-nav-item[data-view]").forEach((node) => {
+    if (!String(node.dataset.view).startsWith("custom-")) node.classList.toggle("hidden", !canPage(node.dataset.view));
+  });
+  $("navArchive")?.classList.toggle("hidden", !["bloggers", "hr", "shows", "autopilot"].some(canPage));
+  if (isGoogleStaff()) { $("newCustomTab")?.classList.add("hidden"); $("newCustomTabMobile")?.classList.add("hidden"); }
+}
 function saveView(view) {
   if (!viewMemory.ready) return;
   try { localStorage.setItem(viewMemoryKey, JSON.stringify(view)); } catch { /* память браузера недоступна */ }
@@ -159,7 +183,8 @@ function isBooting() { return Boolean($("bootPage")?.classList.contains("active"
 async function openDefaultView() {
   const leadsTab = state.tabs.find((tab) => tab.name === excelLeadsTabName);
   if (leadsTab) await showCustomTab(leadsTab);
-  else setPage(state.manager ? "dashboard" : "bloggers");
+  else if (state.tabs[0]) await showCustomTab(state.tabs[0]);
+  else setPage(["dashboard", "bloggers", "script", "access"].find(canPage) || "bloggers");
 }
 async function restoreLastView() {
   // Раздел уже открыт (данные обновились после сохранения или человек успел нажать пункт меню) — не трогаем.
@@ -167,9 +192,9 @@ async function restoreLastView() {
   try {
     const saved = readSavedView();
     const tab = saved?.type === "tab" ? state.tabs.find((item) => item.id === saved.id) : null;
-    const pageAllowed = saved?.type === "page" && rememberablePages.has(saved.page) && (state.manager || !["dashboard", "hr"].includes(saved.page));
+    const pageAllowed = saved?.type === "page" && rememberablePages.has(saved.page) && canPage(saved.page);
     if (pageAllowed) setPage(saved.page);
-    else if (tab && isVacancyTab(tab) && state.manager) setPage("hr"); // вкладку заменил раздел «Вакансии»
+    else if (tab && isVacancyTab(tab) && canPage("hr")) setPage("hr"); // вкладку заменил раздел «Вакансии»
     else if (tab) await showCustomTab(tab);
     else if (saved?.type === "panel" && /^(ybaPublicResultsNav|intellektLabResultsNav)$/.test(String(saved.id))) openSavedPanel(saved.id);
     else await openDefaultView();
@@ -184,8 +209,12 @@ function openArchiveIfActive() {
   if ($("navArchiveList").querySelector(".nav-item.active")) $("navArchive").open = true;
 }
 function setPage(page) {
-  if (page === "dashboard" && !state.manager) { toast("Дашборд доступен только руководителю"); page = "bloggers"; }
-  if (page === "hr" && !state.manager) { toast("Вакансии доступны только руководителю"); page = "bloggers"; }
+  if (!canPage(page)) {
+    toast(page === "dashboard" ? "Дашборд доступен только руководителю" : page === "hr" ? "Вакансии доступны только руководителю" : "Этот раздел вам не открыт");
+    const fallback = ["bloggers", "script"].find(canPage);
+    if (!fallback) { openDefaultView(); return; }
+    page = fallback;
+  }
   const pageId = ({ bloggers: "homePage", hr: "leadsPage", shows: "ordersPage" })[page] || page + "Page";
   document.querySelectorAll(".page").forEach((node) => node.classList.toggle("active", node.id === pageId));
   document.querySelectorAll("[data-view]").forEach((node) => node.classList.toggle("active", node.dataset.view === page));
@@ -198,6 +227,7 @@ function setPage(page) {
   if (page === "bloggers") renderPromos();
   if (page === "shows") renderShows();
   if (page === "autopilot") renderAutopilot();
+  if (page === "access") renderAccessPage();
 }
 function showLogin(message, error) {
   $("sidebar").classList.add("hidden");
@@ -629,13 +659,15 @@ async function loadCoreSections() {
       if (!seeded.error && seeded.data) state.tabs.push(seeded.data);
     }
   } else state.tabs = [];
+  // Google-сотрудник видит только отмеченные владельцем разделы: «Лиды и ученики», «Вакансии», «Другие вкладки».
+  if (isGoogleStaff()) state.tabs = state.tabs.filter((tab) => tab.name === excelLeadsTabName ? canSection("leads") : isVacancyTab(tab) ? canSection("vacancies") : canSection("tabs"));
   if (!runs.error && runs.data) {
     const next = new Date(new Date(runs.data.started_at).getTime() + 14 * 86400000);
     $("researchLastRun").textContent = "Последняя загрузка: " + dateText(runs.data.started_at) + " · найдено строк: " + runs.data.found_count + " · следующий ресерч: " + dateText(next);
   } else $("researchLastRun").textContent = "Excel ещё не загружали · периодичность: раз в 2 недели";
-  renderHome(); renderPromos(); renderShows(); renderCustomTabs();
+  renderHome(); renderPromos(); renderShows(); renderCustomTabs(); applySectionNav();
   restoreLastView();
-  if (state.manager) {
+  if (canPage("hr")) {
     // Кандидаты из обоих источников: вкладка «Вакансии Facebook» (прямой вебхук Meta) и meta_admin_leads (Make, сайт).
     const vacancyTab = state.tabs.find(isVacancyTab);
     const [leads, records] = await Promise.all([
@@ -2871,17 +2903,165 @@ startUzObserver(() => state.language === "uz");
 applyLanguage();
 $("mobileLogoutBtn").onclick = () => $("logoutBtn").click();
 $("logoutBtn").onclick = async () => {
+  stopAccessWait();
   await db.auth.signOut();
-  state.user = null;
+  state.user = null; state.access = null;
   showLogin("Вы вышли из CRM.", false);
 };
-function setSignedInUser(user) {
+async function setSignedInUser(user) {
   state.user = user;
-  const name = user?.user_metadata?.full_name || "CRM";
+  if (!await ensureAccess()) return;
+  return enterCRM();
+}
+function enterCRM() {
+  const name = state.user?.user_metadata?.full_name || state.user?.user_metadata?.name || "Координатор";
   $("profileName").textContent = name;
   $("avatar").textContent = initials(name);
   showCRM();
+  applySectionNav();
   return loadData();
+}
+// ---------- Вход через Google (с 2026-11-30) ----------
+// Кнопку включает config.googleLogin (index.html), PIN прячет config.pinLogin = false. Google возвращает человека на эту
+// же страницу с токенами во фрагменте адреса (#access_token=…) или с ?code=… — finishGoogleRedirect сохраняет сессию.
+// Дальше crm_access_me решает: владелец и прежний вход — сразу в CRM; новый Google-аккаунт — запрос владельцу в
+// @teachnova_bot (teachnova-bot?crm_access=1) и экран ожидания, который сам откроет CRM после решения.
+if (config.googleLogin === true) $("googleLoginBtn").classList.remove("hidden");
+if (config.googleLogin === true && config.pinLogin === false) $("pinLoginBox").classList.add("hidden");
+$("googleLoginBtn").onclick = async () => {
+  const button = $("googleLoginBtn");
+  button.disabled = true;
+  showMessage("loginMessage", "", "");
+  const result = await db.auth.signInWithOAuth({
+    provider: "google",
+    options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: "select_account" } }
+  });
+  if (result.error) { button.disabled = false; showMessage("loginMessage", "Не удалось открыть вход через Google. Попробуйте ещё раз.", "error"); }
+};
+async function finishGoogleRedirect() {
+  const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const query = new URLSearchParams(location.search);
+  const failed = hash.get("error_description") || query.get("error_description");
+  const accessToken = hash.get("access_token");
+  const code = query.get("code");
+  if (!failed && !accessToken && !code) return false;
+  history.replaceState(null, document.title, location.pathname);
+  if (failed) { showLogin("Вход через Google не завершён: " + failed, true); return true; }
+  const result = accessToken
+    ? await db.auth.setSession({ access_token: accessToken, refresh_token: hash.get("refresh_token") || "" })
+    : await db.auth.exchangeCodeForSession(code);
+  if (result.error) { showLogin("Не удалось завершить вход через Google. Попробуйте ещё раз.", true); return true; }
+  return false;
+}
+async function ensureAccess() {
+  const me = await db.rpc("crm_access_me");
+  if (me.error) { state.access = null; return true; } // доступ ещё не настроен в базе — как раньше
+  state.access = me.data || {};
+  if (state.access.owner || state.access.legacy || state.access.status === "approved") return true;
+  showAccessWait(state.access.status, state.access.email);
+  return false;
+}
+let accessWaitTimer = null;
+function stopAccessWait() { if (accessWaitTimer) { clearInterval(accessWaitTimer); accessWaitTimer = null; } }
+function showAccessWait(status, email) {
+  showLogin("", false);
+  $("googleLoginBtn").classList.add("hidden");
+  $("pinLoginBox").classList.add("hidden");
+  $("loginGreeting").classList.add("hidden");
+  $("accessWait").classList.remove("hidden");
+  $("accessWaitEmail").textContent = email || "";
+  const blocked = status === "blocked";
+  $("accessWaitTitle").textContent = blocked ? "Доступ закрыт" : "Запрос отправлен руководителю";
+  $("accessWaitText").textContent = blocked
+    ? "Руководитель закрыл вход для этого аккаунта. Если это ошибка — напишите ему."
+    : "Руководитель подтвердит вход в Telegram. Как только он нажмёт «Ruxsat berish», CRM откроется сама.";
+  stopAccessWait();
+  if (blocked) return;
+  sendAccessRequest();
+  accessWaitTimer = setInterval(async () => {
+    const me = await db.rpc("crm_access_me");
+    if (me.error || !me.data) return;
+    if (me.data.owner || me.data.status === "approved") {
+      stopAccessWait();
+      state.access = me.data;
+      hideAccessWait();
+      enterCRM();
+    } else if (me.data.status === "blocked") showAccessWait("blocked", me.data.email);
+  }, 10000);
+}
+function hideAccessWait() {
+  $("accessWait").classList.add("hidden");
+  $("loginGreeting").classList.remove("hidden");
+  if (config.googleLogin === true) $("googleLoginBtn").classList.remove("hidden");
+  if (!(config.googleLogin === true && config.pinLogin === false)) $("pinLoginBox").classList.remove("hidden");
+}
+async function sendAccessRequest() {
+  const session = (await db.auth.getSession()).data.session;
+  if (!session?.access_token) return;
+  try {
+    await fetch(config.url + "/functions/v1/teachnova-bot?crm_access=1", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: config.publishableKey, Authorization: "Bearer " + session.access_token },
+      body: "{}"
+    });
+  } catch { /* запрос повторится при следующем входе */ }
+}
+$("accessWaitLogout").onclick = async () => {
+  stopAccessWait();
+  await db.auth.signOut();
+  state.user = null; state.access = null;
+  hideAccessWait();
+  showLogin("Вы вышли из CRM.", false);
+};
+// ---------- Раздел «Доступ» (только владелец) ----------
+const accessSections = [
+  ["leads", "Лиды и ученики"], ["script", "Скрипт"], ["dashboard", "Дашборд"],
+  ["vacancies", "Вакансии"], ["archive", "Архив"], ["tabs", "Другие вкладки"]
+];
+const accessStatusText = { pending: "Ждёт решения", approved: "Есть доступ", blocked: "Доступ закрыт" };
+function accessCard(row) {
+  const owner = row.role === "owner";
+  const sections = Array.isArray(row.sections) ? row.sections : [];
+  const seen = row.last_seen_at ? "Заходил: " + dateText(row.last_seen_at) : "Запрос: " + dateText(row.requested_at);
+  const chips = '<span class="access-chip is-' + escapeHtml(row.status) + '">' + escapeHtml(accessStatusText[row.status] || row.status) + "</span>"
+    + (owner ? '<span class="access-chip is-owner">Владелец</span>' : "");
+  const boxes = owner ? '<p class="subtle">Владелец видит все разделы.</p>' : '<div class="access-sections">' + accessSections.map(([key, label]) =>
+    '<label class="access-section"><input type="checkbox" data-access-section="' + key + '"' + (sections.includes(key) ? " checked" : "") + (row.status === "blocked" ? " disabled" : "") + '><span>' + escapeHtml(label) + "</span></label>").join("") + "</div>";
+  const actions = owner || row.me ? "" : '<div class="access-actions">'
+    + (row.status !== "approved" ? '<button class="button primary" type="button" data-access-status="approved">Разрешить</button>' : "")
+    + (row.status !== "blocked" ? '<button class="button secondary" type="button" data-access-status="blocked">Закрыть доступ</button>' : "")
+    + "</div>";
+  return '<article class="access-card" data-user="' + escapeHtml(row.user_id) + '"><div class="access-head"><span class="mini-avatar">' + escapeHtml(initials(row.full_name || row.email)) + '</span><div class="access-who"><b>' + escapeHtml(row.full_name || row.email) + '</b><small><span>' + escapeHtml(row.email) + '</span> · <span>' + escapeHtml(seen) + '</span></small></div><div class="access-chips">' + chips + "</div></div>" + boxes + actions + "</article>";
+}
+async function renderAccessPage() {
+  const page = $("accessPage");
+  const head = '<div class="page-heading"><div><p class="eyebrow">CRM</p><h1>Доступ</h1><p class="subtle">Кто входит в CRM через Google и какие разделы видит. Новые запросы приходят вам в @teachnova_bot.</p></div></div>';
+  page.innerHTML = head + '<div class="loading-row">Загрузка…</div>';
+  const result = await db.rpc("crm_staff_list");
+  if (result.error) { page.innerHTML = head + '<div class="loading-row">Не удалось загрузить список. Обновите страницу.</div>'; return; }
+  drawAccessList(result.data || []);
+}
+function drawAccessList(rows) {
+  const page = $("accessPage");
+  const head = page.querySelector(".page-heading")?.outerHTML || "";
+  page.innerHTML = head + (rows.length ? '<div class="access-list">' + rows.map(accessCard).join("") + "</div>"
+    : '<div class="empty-state"><p class="subtle">Пока никто не входил через Google. Сотрудник открывает CRM, нажимает «Войти через Google» — вам приходит запрос в Telegram.</p></div>');
+  page.querySelectorAll(".access-card").forEach((card) => {
+    const user = card.dataset.user;
+    const save = async (patch, message) => {
+      card.querySelectorAll("input, button").forEach((node) => { node.disabled = true; });
+      const result = await db.rpc("crm_staff_update", Object.assign({ p_user: user }, patch));
+      if (result.error) { toast("Не удалось сохранить"); renderAccessPage(); return; }
+      toast(message);
+      drawAccessList(result.data || []);
+    };
+    card.querySelectorAll("[data-access-section]").forEach((box) => {
+      box.onchange = () => save({ p_sections: [...card.querySelectorAll("[data-access-section]:checked")].map((node) => node.dataset.accessSection) }, "Разделы сохранены");
+    });
+    card.querySelectorAll("[data-access-status]").forEach((button) => {
+      button.onclick = () => save({ p_status: button.dataset.accessStatus }, button.dataset.accessStatus === "approved" ? "Доступ открыт" : "Доступ закрыт");
+    });
+  });
 }
 async function verifyLoginToken(tokenHash) {
   const auth = await db.auth.verifyOtp({ token_hash: tokenHash, type: "magiclink" });
@@ -3026,17 +3206,15 @@ async function start() {
     await browserLinkLogin(token);
     return;
   }
+  if (await finishGoogleRedirect()) return;
   const session = await db.auth.getSession();
   state.user = session.data.session?.user || null;
   if (!state.user) {
     showLogin("", false);
     return;
   }
-  const name = state.user.user_metadata?.full_name || "Координатор";
-  $("profileName").textContent = name;
-  $("avatar").textContent = initials(name);
-  showCRM();
-  await loadData();
+  if (!await ensureAccess()) return;
+  await enterCRM();
 }
 start();
 

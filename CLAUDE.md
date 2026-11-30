@@ -13,6 +13,7 @@
   - `nav-archive.js` — боковое меню: «Архив», порядок и переименование пунктов (хранится в localStorage браузера).
   - `yba-results-panel.js`, `intellekt-lab-results.js` — панели «Bolalar tanishuvi» и «Intellekt Lab» в архиве.
   - `vakansiya/` — сайт вакансии, `maxfiylik-siyosati.html` — политика конфиденциальности.
+  - `brand/` — логотип SUPER AYIQ (надпись для тёмного и светлого фона), аватар, медвежонок экрана входа, favicon (см. «Вход через Google и вид SUPER AYIQ»).
 - **Supabase** `uzivivmrixstxjvzkksz` (проект «zamonaviy-kasblar», eu-central-1): база и функции. Код функций — `supabase/functions/<slug>/`, миграции — `supabase/migrations/`.
 - Второй проект Supabase `trxnsqpdekokqvtefxlt` («yba-family-platform»: семейная платформа, «Tez aytish») — его функции в этом репозитории не хранятся, кроме `tez-aytish-route` (папка `yba-family-platform/`, см. «Dars yoʻli») и `tez-aytish-api` (см. «Super Intellekt Kids»).
 - `dars-yoli/` — страница «Dars yoʻli» (маршрут урока для учителей Tez aytish) и листы уроков `dars-yoli/varaqalar/`; генератор листов — `tools/varaqa/gen.js`.
@@ -36,7 +37,7 @@ Mini App ботов — отдельные репозитории аккаунт
 
 | Бот | Для кого | Функция | Секрет с токеном |
 |---|---|---|---|
-| @teachnova_bot | руководитель: CRM и «Kvitansiya» как Mini App, решения по доступу операторов | `teachnova-bot` | `TEACHNOVA_BOT_TOKEN` |
+| @teachnova_bot | руководитель: CRM и «Kvitansiya» как Mini App, решения по доступу операторов, запросы на вход в CRM через Google (с 2026-11-30) | `teachnova-bot` | `TEACHNOVA_BOT_TOKEN` |
 | @eduteachuz_bot | операторы колл-центра: рабочая панель «Profil»; пока панель не включена — прежний скрипт звонков | `eduteach-bot`; уведомления операторам — `operator-notify` | `EDUTEACH_BOT_TOKEN` |
 | @zamonaviykasbuz_bot | «Zamonaviy Kasblar Kids»: тренажёр «Tez aytish»; у учителей и админов кнопка меню «Dars yoʻli» | `yba-public-parent-bot` | `YBA_PUBLIC_BOT_TOKEN` |
 | «1924 admin-bot» | меню ссылок, вход в CRM, подтверждение админов, новые лиды | `tg-bot` | `TELEGRAM_BOT_TOKEN` |
@@ -115,6 +116,28 @@ $SB secrets list --remote uzivivmrixstxjvzkksz       # имена и SHA-256 з�
 
 Секреты через API задавай только с несекретными значениями (например, модель ИИ). Токены и ключи вводит владелец сам — в панели Supabase или в форме коннектора, никогда не в чат.
 После смены секретов Supabase перезапускает функции: номер версии растёт на 1, а код (`ezbr_sha256`, `updated_at`) прежний — это не деплой.
+
+## Вход через Google и вид SUPER AYIQ (с 2026-11-30)
+
+Решения владельца (опрос 2026-11-30): CRM целиком в стиле SUPER AYIQ, позже — на адресе `crm.superayiq.uz`. Вход — только через Google-аккаунт, PIN убрать. Входят владелец и админы/менеджеры; операторы и учителя — нет (у них свои Mini App). Права — каждому вручную, по разделам. Новый сотрудник входит через Google, владелец подтверждает в Telegram. В Telegram — тоже только Google: кнопка бота будет открывать CRM в браузере (Google не пускает вход во встроенном окне Telegram). Порядок работ: сначала вид + вход через Google, потом разделы (ниже).
+
+- **Вид**: тёмно-синий `#0d2557`, синий `#1f5fe0`, оранжевый `#ff7a00`, шрифт Poppins. Зелёные цвета прежней темы заменены в `styles.css` на месте, остальное — слой `/* superayiq-1 */` в конце файла. Цвета статусов (оплачено, ошибка) прежние.
+- **Переключатели** в `index.html`, `SUPABASE_CONFIG`: `googleLogin: true` показывает «Войти через Google», `pinLogin: false` спрячет PIN. Пока владелец не вошёл через Google, PIN и вход по ссылке из бота работают как раньше.
+- **Supabase Auth**: провайдер Google (OAuth-клиент в Google Cloud, проект `super-ayiq-crm`, статус «In production»; секрет клиента — только в панели Supabase). Регистрация новых пользователей включена, но хук «Before User Created» `public.hook_crm_signup_google_only` пропускает только Google и служебные входы (в `app_metadata` есть `crm_telegram_chat_id` или `crm_web_pin`), остальным — 403. Redirect URLs: `https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/**` и `https://crm.superayiq.uz/**`.
+- **Таблица `crm_staff`** (только service role; миграция `20261130150000_crm_google_access.sql`): Google-аккаунт → `status` (pending, approved, blocked), `role` (owner, staff), `sections`. Разделы: `dashboard`, `leads`, `script`, `vacancies`, `archive`, `tabs`; `money`, `students`, `operators` — для будущих разделов. `private.is_crm_owner()` и `crm_private.has_crm_access()` учитывают `crm_staff`, поэтому RLS и прежние проверки работают без правок.
+- **RPC**: `crm_access_me()` — кто я (`owner`, `legacy` — прежний вход, `status`, `sections`); `crm_staff_list()` и `crm_staff_update(p_user, p_status, p_sections, p_role)` — только владелец, страница «Доступ». Владелец не может заблокировать или понизить сам себя.
+- **Как входит новый сотрудник**: Google → `crm_access_me` даёт `new` → страница шлёт свой JWT в `teachnova-bot?crm_access=1` → строка `pending`, владельцам в @teachnova_bot «🔐 CRM’ga kirish so‘rovi (Google)» с кнопками `cg:ok|no|own:<uid>` (повтор — не чаще раза в 10 минут) → страница каждые 10 секунд спрашивает `crm_access_me` и сама открывает CRM. «Ruxsat berish» даёт разделы «Лиды» и «Скрипт», остальное владелец отмечает в CRM → «Доступ». «Bu men (egasi)» переспрашивает и делает аккаунт владельцем (все разделы). Кнопки обрабатывает `onCallback`, который пускает только владельца из `tg_chatlar`.
+- **В `app.js`**: `canSection`, `canPage`, `applySectionNav` прячут от сотрудника чужие разделы и вкладки; у владельца и прежних входов (`legacy`) видно всё. `finishGoogleRedirect` разбирает возврат от Google (`#access_token` или `?code`), `ensureAccess` и `showAccessWait` — экран ожидания.
+- **Как задеплоен `teachnova-bot`** (с 2026-11-30): обёрткой с импортом файла из этого репозитория на конкретном коммите, как `sik-lite`.
+- **Не сделано**:
+  - после входа владельца через Google: `pinLogin: false`, отключить вход по PIN (`crm-web-login`) и по ссылке из бота, убрать прежние пути из `has_crm_access`, закрыть вход операторам;
+  - `crm.superayiq.uz`: CNAME `crm` → `platform770uz-dev.github.io` в зоне aHOST и custom domain в GitHub Pages — в один заход (висящий CNAME на GitHub Pages может занять кто угодно). Затем `CRM_SITE` в `teachnova-bot` и ссылки `tg-bot` — на новый адрес и в браузер, а не Mini App. Старые ссылки (`dars-yoli`, `vakansiya`, политика конфиденциальности) GitHub перенаправит сам;
+  - разделы «Поступления», «Ученики и долги», «Операторы и сделки» — решения ниже.
+
+**Решения владельца по следующим разделам** (опрос 2026-11-30):
+- *Поступления за месяц*: источники — оплаты в CRM, оплаты бота Super Intellekt Kids, Payme и квитанции (квитанцию связать с её оплатой, чтобы деньги не считались дважды). Показать: сумму за месяц против прошлого, по направлениям, по способам оплаты, чистую прибыль. Расходы: 10% операторам и 20% учителям (сами), реклама (вручную). План выручки на месяц и прогресс.
+- *Ученики и долги*: оплата помесячно — 480 000 первый месяц, затем 600 000; срок — день начала учёбы ученика. Должнику — напоминание в @SuperIntellektBot со ссылкой Payme, он же попадает в список звонков операторам, владельцу — сводка каждое утро. Особые случаи: своя цена, скидка второму ребёнку, заморозка, ушёл/возврат. Нынешних 9 учеников переносят вручную. Дети из бота Super Intellekt Kids — в том же списке.
+- *Операторы и сделки*: сделка — первая оплата семьи; 10% и за блогерство, по тем же правилам. Показать: лиды, звонки, встречи, конверсию, сделки, заработок, выплаты, рейтинг, личный план (в сделках).
 
 ## Super Intellekt Kids — бот родителей и медвежонок (с 2026-11-28)
 
