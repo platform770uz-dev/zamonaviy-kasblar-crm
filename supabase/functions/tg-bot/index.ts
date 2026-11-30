@@ -9,7 +9,8 @@ const HEAD = { "Content-Type": "application/json; charset=utf-8" };
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const json = (o: Record<string, unknown>, status = 200) => new Response(JSON.stringify(o), { status, headers: HEAD });
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const SITE = "https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/";
+// CRM — crm.superayiq.uz (с 2026-11-30): вход только через Google, поэтому одноразовая ссылка (crm-browser-login) не нужна.
+const SITE = "https://crm.superayiq.uz/";
 const MINI_APP = "https://platform770uz-dev.github.io/yosh-blogerlar-miniapp/";
 const CONTRACT_SITE = "https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/contract-web";
 
@@ -97,22 +98,9 @@ async function issueCrmAccess(chatId: number) {
   if (error || !person?.tasdiqlangan || person.bloklangan || person.rol !== "owner") {
     return { ok: false };
   }
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const token = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
-  const tokenHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))]
-    .map((value) => value.toString(16).padStart(2, "0")).join("");
-  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-  const saved = await sb.from("crm_browser_login_tokens").insert({
-    token_hash: tokenHash, chat_id: chatId, expires_at: expiresAt,
-  });
-  if (saved.error) {
-    await send(chatId, "CRM havolasini hozir yaratib bo‘lmadi. Birozdan keyin /start ni bosing.");
-    return { ok: false };
-  }
-  const url = SITE + "#crm-login=" + encodeURIComponent(token);
-  return await send(chatId, "CRM’ga kirish uchun tugmani bosing. Havola 5 daqiqada tugaydi va bir marta ishlaydi.", {
+  return await send(chatId, "CRM brauzerda ochiladi: crm.superayiq.uz\nKirish — Google akkaunt orqali.", {
     inline_keyboard: [[
-      { text: "CRM", url },
+      { text: "CRM", url: SITE },
       { text: "📄 Договор", web_app: { url: CONTRACT_SITE } },
     ]],
   });
