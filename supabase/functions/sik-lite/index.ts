@@ -1271,6 +1271,12 @@ async function redeemInvite(p: Row, code: string) {
 // ---------- staff ----------
 async function teacherRequest(p: Row) {
   if (await roleOf(p.telegram_id)) return await send(p.telegram_id, "Sizda «Boshqaruv» ochiq ✅", inline([[app("📋 Boshqaruv", "#staff")]]));
+  // Teachers have a bot of their own (owner, 2026-11-30; function sik-teacher): once it is set up, /ustoz leads there.
+  const { data: tb } = await db.from("sik_settings").select("value").eq("key", "teacher_bot").maybeSingle();
+  const teacherBot = String(tb?.value?.username ?? "");
+  if (/^\w{5,64}$/.test(teacherBot)) {
+    return await send(p.telegram_id, `👩‍🏫 Ustozlar uchun alohida bot bor: @${teacherBot}\nO‘sha yerda Start bosing va raqamingizni yuboring — rahbar tasdiqlagach, profilingiz ochiladi.`, inline([[{ text: "👩‍🏫 Ustozlar botini ochish", url: `https://t.me/${teacherBot}` }]]));
+  }
   const { data: found } = await db.from("sik_staff").select("status").eq("telegram_id", p.telegram_id).maybeSingle();
   if (found?.status === "pending") return await send(p.telegram_id, "So‘rovingiz egasiga yuborilgan — tasdiqlashini kuting 🙏");
   await db.from("sik_staff").upsert({ telegram_id: p.telegram_id, role: "teacher", name: p.tg_name, username: p.username, status: "pending", created_at: new Date().toISOString(), decided_at: null, decided_by: null });
