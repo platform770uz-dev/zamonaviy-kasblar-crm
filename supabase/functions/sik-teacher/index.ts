@@ -310,7 +310,8 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     // a teacher adds students himself: a child of the bot without a teacher, or an invitation for a family
     free_kids: async () => { teacher(); return await apiFreeKids(body); },
     take_kid: async () => { teacher(); return await apiTakeKid(me, body); },
-    invite_kid: async () => { teacher(); return await apiInviteKid(me, body); },
+    // the owner may invite a waiting Tez aytish student too (for the student's teacher); new families are the teachers'
+    invite_kid: async () => { if (me.role === "owner" && !text(body.legacy, 40)) teacher(); return await apiInviteKid(me, body); },
     // the lessons, «Keldi» and the report after a trial lesson: sik-lite does them, asked as this teacher
     lessons: () => sikProxy(me, "lessons", {}),
     lesson: () => sikProxy(me, "lesson", { id: String(body.id ?? "") }),
@@ -431,20 +432,45 @@ async function apiState(me: Who, from: string) {
   const bots = { from, bot: (await teacherBot()) ?? BOT, teacher_bot: await teacherBot(), parents_bot: BOT };
   if (me.role === "owner") return { me: mine, pct: await pctNow(), money: { ...NO_MONEY }, students: [], lessons: [], waiting: [], invites: [], ...bots, now: iso(nowMs) };
   const [links, money, pct, lessons, waiting, invites] = await Promise.all([linksOf(me.id), moneyOf(me.id, nowMs), pctNow(), lessonsOf(me.id, nowMs), legacyWaiting(me.id), invitesOf(me.id, nowMs)]);
-  const inviteOf = new Map<string, Row>(invites.filter((i) => i.legacy && !i.used).map((i) => [String(i.legacy), i]));
   return {
     me: mine, pct, money, students: await studentViews(links, nowMs), lessons,
-    waiting: waiting.map((w) => ({ ...w, invite: inviteOf.get(w.id) ?? null })), invites, ...bots, now: iso(nowMs),
+    waiting: await withInvites(waiting, nowMs), invites, ...bots, now: iso(nowMs),
   };
 }
-// The Tez aytish students of this teacher's group whose parents are not in @SuperIntellektBot yet: he invites them.
-async function legacyWaiting(teacher: number): Promise<Row[]> {
-  const { data, error } = await db.from("sik_legacy_students").select("legacy_id,name,age,phone,group_name").eq("teacher_id", teacher).eq("active", true).is("child_id", null).order("name").limit(300);
+// The Tez aytish students whose parents are not in @SuperIntellektBot yet, with what they bring (sik_legacy_summary:
+// lessons, class stars, homework days, «Barakalla» and the points they get when attached). A teacher sees the active
+// ones of his group and invites them; the owner (teacher = null) sees all of them, those who left the group too.
+async function legacyWaiting(teacher: number | null): Promise<Row[]> {
+  let q = db.from("sik_legacy_students").select("legacy_id,name,age,phone,group_name,teacher_id,active").is("child_id", null).order("name").limit(300);
+  if (teacher !== null) q = q.eq("teacher_id", teacher).eq("active", true);
+  const [{ data, error }, sums] = await Promise.all([q, legacySums()]);
   if (error) throw new Error(`legacy ${error.code}`);
-  return (data ?? []).map((l: Row) => ({
-    id: String(l.legacy_id), name: text(l.name, 80) || "Ismsiz", age: Number.isFinite(Number(l.age)) && l.age !== null ? Number(l.age) : null,
-    phone: text(l.phone, 40), group: text(l.group_name, 80),
-  }));
+  return (data ?? []).map((l: Row) => {
+    const s = sums.get(String(l.legacy_id)) ?? {};
+    return {
+      id: String(l.legacy_id), name: text(l.name, 80) || "Ismsiz", age: Number.isFinite(Number(l.age)) && l.age !== null ? Number(l.age) : null,
+      phone: text(l.phone, 40), group: text(l.group_name, 80), teacher_id: l.teacher_id === null || l.teacher_id === undefined ? null : Number(l.teacher_id),
+      active: l.active !== false, lessons: Number(s.lessons) || 0, stars: Number(s.stars) || 0, home: Number(s.home) || 0,
+      praise: Number(s.praise) || 0, points: Number(s.points) || 0,
+    };
+  });
+}
+async function legacySums(): Promise<Map<string, Row>> {
+  const { data, error } = await db.rpc("sik_legacy_summary");
+  if (error) throw new Error(`legacy summary ${error.code}`);
+  return new Map((data ?? []).map((r: Row) => [String(r.legacy_id), r]));
+}
+// The open invitation of each waiting student, whoever made it (the teacher or the owner).
+async function withInvites(list: Row[], nowMs: number): Promise<Row[]> {
+  if (!list.length) return list;
+  const { data, error } = await db.from("sik_invites").select("code,legacy_id,created_at").in("legacy_id", list.map((w) => String(w.id))).is("used_by", null)
+    .gte("created_at", iso(nowMs - INVITE_DAYS * DAY)).order("created_at", { ascending: false }).limit(1000);
+  if (error) throw new Error(`invites ${error.code}`);
+  const by = new Map<string, Row>();
+  for (const i of data ?? []) {
+    if (!by.has(String(i.legacy_id))) by.set(String(i.legacy_id), { code: String(i.code), link: inviteLink(String(i.code)), until: iso(Date.parse(String(i.created_at)) + INVITE_DAYS * DAY) });
+  }
+  return list.map((w) => ({ ...w, invite: by.get(String(w.id)) ?? null }));
 }
 // This teacher's invitations of the last 14 days, taken or not.
 async function invitesOf(teacher: number, nowMs: number): Promise<Row[]> {
@@ -529,13 +555,15 @@ async function teacherRows(): Promise<Row[]> {
 const teacherId = (v: unknown) => { const id = Number(v); if (!Number.isSafeInteger(id) || id <= 0) throw new HttpError(400, "teacher"); return id; };
 // Every teacher with his numbers, and every child with the teacher it has.
 async function apiTeachers() {
-  const [rows, pct, kids, links, requests, legacy] = await Promise.all([
+  const [rows, pct, kids, links, requests, legacy, waitingRaw] = await Promise.all([
     teacherRows(), pctNow(),
     pages((from, to) => db.from("sik_children").select("id,parent_id,name,age,status").order("created_at").order("id").range(from, to)),
     pages((from, to) => db.from("sik_teacher_students").select("child_id,teacher_id").order("child_id").range(from, to)),
     db.from("sik_staff").select("telegram_id,name,username,phone,created_at").eq("status", "pending").order("created_at").limit(50).then((r: Row) => r.data ?? []),
     pages((from, to) => db.from("sik_legacy_students").select("legacy_id,active,child_id,synced_at").order("legacy_id").range(from, to)),
+    legacyWaiting(null),
   ]);
+  const waiting = await withInvites(waitingRaw, Date.now());
   const parents = await byIds("sik_parents", "telegram_id,parent_name,tg_name", "telegram_id", [...new Set(kids.map((k) => Number(k.parent_id)))]);
   const parentById = new Map<number, Row>(parents.map((p) => [Number(p.telegram_id), p]));
   const teacherOf = new Map<string, number>(links.map((l) => [String(l.child_id), Number(l.teacher_id)]));
@@ -557,13 +585,15 @@ async function apiTeachers() {
     moved: legacy.filter((l) => l.child_id).length, waiting: legacy.filter((l) => !l.child_id && l.active).length,
     synced: legacy.map((l) => String(l.synced_at)).sort().pop() ?? null,
   } : null;
-  return { pct, teachers: rows.map(teacherView), children, requests: pending.length, pending, legacy: moved, bot: (await teacherBot()) ?? BOT };
+  // every Tez aytish student still waiting for his parent is in the owner's lists too (owner, 2026-11-30)
+  const teachers = rows.map(teacherView).map((t) => ({ ...t, waiting: waiting.filter((w) => w.active && w.teacher_id === t.id).length }));
+  return { pct, teachers, children, requests: pending.length, pending, legacy: moved, waiting, bot: (await teacherBot()) ?? BOT };
 }
 async function teacherCard(id: number) {
   const row = (await teacherRows()).find((r) => Number(r.teacher_id) === id);
   if (!row) throw new HttpError(404, "teacher");
-  const [students, lists] = await Promise.all([linksOf(id).then((links) => studentViews(links, Date.now())), incomeOf(id)]);
-  return { teacher: teacherView(row), students, ...lists };
+  const [students, lists, waiting] = await Promise.all([linksOf(id).then((links) => studentViews(links, Date.now())), incomeOf(id), legacyWaiting(id)]);
+  return { teacher: teacherView(row), students, waiting: await withInvites(waiting, Date.now()), ...lists };
 }
 async function apiTeacher(body: Row) {
   return await teacherCard(teacherId(body.id));
@@ -715,19 +745,22 @@ async function apiTakeKid(me: Who, body: Row) {
 async function apiInviteKid(me: Who, body: Row) {
   const legacy = text(body.legacy, 40);
   let name = cleanName(body.name), age = intIn(body.age, 3, 18);
+  let forTeacher = me.id; // whose student the child becomes: the teacher himself, or the Tez aytish student's teacher
   if (legacy) {
     if (!isUuid(legacy)) throw new HttpError(400, "legacy");
     const { data: l, error } = await db.from("sik_legacy_students").select("legacy_id,name,age,active,teacher_id,child_id").eq("legacy_id", legacy).maybeSingle();
     if (error) throw new Error(`invite ${error.code}`);
-    if (!l || !l.active || Number(l.teacher_id) !== me.id) throw new HttpError(404, "legacy");
+    if (!l || !l.active || (me.role !== "owner" && Number(l.teacher_id) !== me.id)) throw new HttpError(404, "legacy");
     if (l.child_id) throw new HttpError(409, "attached");
+    forTeacher = Number(l.teacher_id);
+    if (!Number.isSafeInteger(forTeacher) || forTeacher <= 0) throw new HttpError(409, "no_teacher");
     name = cleanName(l.name) || cleanName(String(l.name ?? "").split(" ")[0]) || "O‘quvchi";
     age = intIn(l.age, 3, 18) ?? 10;
   }
   if (!name) throw new HttpError(400, "name");
   if (age === null) throw new HttpError(400, "age");
   const nowMs = Date.now();
-  const { data: open, error: e1 } = await db.from("sik_invites").select("code,legacy_id,children,created_at").eq("teacher_id", me.id).is("used_by", null)
+  const { data: open, error: e1 } = await db.from("sik_invites").select("code,legacy_id,children,created_at").eq("teacher_id", forTeacher).is("used_by", null)
     .gte("created_at", iso(nowMs - INVITE_DAYS * DAY)).order("created_at", { ascending: false }).limit(OPEN_INVITES_MAX + 1);
   if (e1) throw new Error(`invite ${e1.code}`);
   const same = (open ?? []).find((i: Row) => legacy
@@ -735,7 +768,7 @@ async function apiInviteKid(me: Who, body: Row) {
     : !i.legacy_id && Array.isArray(i.children) && i.children.length === 1 && String(i.children[0]?.name ?? "").toLowerCase() === name.toLowerCase() && Number(i.children[0]?.age) === age);
   if (same) return { code: String(same.code), link: inviteLink(String(same.code)), name, age, until: iso(Date.parse(String(same.created_at)) + INVITE_DAYS * DAY), again: true };
   if ((open ?? []).length >= OPEN_INVITES_MAX) throw new HttpError(429, "too_many");
-  const row = { children: [{ name, age }], paid: false, note: "Ustoz taklifi", created_by: me.id, teacher_id: me.id, legacy_id: legacy || null };
+  const row = { children: [{ name, age }], paid: false, note: me.role === "owner" ? "Rahbar taklifi (ustoz o‘quvchisi)" : "Ustoz taklifi", created_by: me.id, teacher_id: forTeacher, legacy_id: legacy || null };
   const until = iso(nowMs + INVITE_DAYS * DAY);
   const out = dryOut();
   if (out) { out.push({ method: "invite_kid", ...row }); return { code: "000000", link: inviteLink("000000"), name, age, until }; }
