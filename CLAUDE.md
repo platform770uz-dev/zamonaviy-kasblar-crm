@@ -42,7 +42,7 @@ Mini App ботов — отдельные репозитории аккаунт
 | «1924 admin-bot» | меню ссылок, вход в CRM, подтверждение админов, новые лиды | `tg-bot` | `TELEGRAM_BOT_TOKEN` |
 | @kidscast_bot | родители учеников Tez aytish: «Keldi», итоги урока, домашка, профиль ребёнка | `kidscast-bot` (проект `trxnsqpdekokqvtefxlt`) | `KIDSCAST_BOT_TOKEN` (там же) |
 | @SuperIntellektBot | родители «Super Intellekt Kids»: пробный урок за 99 000, медвежонок Super Ayiq, баллы и монеты; у сотрудников — «Boshqaruv» (оттуда же открывается профиль учителя) | `sik-lite` | `SIK_LITE_BOT_TOKEN` (тот же токен и в проекте `trxnsqpdekokqvtefxlt` для `tez-aytish-api`) |
-| бот учителей Super Intellekt Kids (username — в `sik_settings.teacher_bot`) | учителя: профиль, уроки и «Keldi», доход 20%; владелец — заявки учителей и «Ustozlar» | `sik-teacher` | `SIK_TEACHER_BOT_TOKEN` |
+| @superayiqustoz_bot | учителя Super Intellekt Kids: профиль, уроки и «Keldi», доход 20%; владелец — заявки учителей и «Ustozlar» (подключён 2026-11-30) | `sik-teacher` | `SIK_TEACHER_BOT_TOKEN` |
 
 Вебхук каждого бота указывает на его функцию: `https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/<slug>` (у @kidscast_bot — в проекте `trxnsqpdekokqvtefxlt`).
 Роли и доступ к CRM — таблица `tg_chatlar` (общая для `tg-bot` и `teachnova-bot`), доступ операторов — `skript_operatorlar`.
