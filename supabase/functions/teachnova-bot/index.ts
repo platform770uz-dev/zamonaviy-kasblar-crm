@@ -121,6 +121,86 @@ async function listAdmins(chatId: number) {
   }
 }
 
+// Вход в CRM через Google (решение владельца 2026-11-30). Страница CRM после входа присылает сюда JWT сотрудника
+// (?crm_access=1). Новый Google-аккаунт попадает в crm_staff со статусом pending, владельцу уходит запрос с кнопками:
+// «Ruxsat berish» — сотрудник (разделы владелец ставит в CRM → «Доступ»), «Bu men (egasi)» — это сам владелец,
+// «Rad etish» — нет доступа. Повторная заявка того же аккаунта — не чаще раза в 10 минут.
+const CRM_ORIGINS = ["https://crm.superayiq.uz", "https://platform770uz-dev.github.io"];
+const CRM_DEFAULT_SECTIONS = ["leads", "script"];
+const CRM_ALL_SECTIONS = ["dashboard", "leads", "script", "vacancies", "archive", "tabs", "money", "students", "operators"];
+const crmCors = (req: Request) => {
+  const origin = req.headers.get("origin") ?? "";
+  return {
+    "Access-Control-Allow-Origin": CRM_ORIGINS.includes(origin) ? origin : CRM_ORIGINS[0],
+    "Access-Control-Allow-Headers": "authorization, content-type, apikey, x-client-info",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+};
+type StaffRow = { email: string; full_name: string | null; status: string; role: string; notified_at: string | null };
+const crmStaffWho = (r: { email: string; full_name: string | null }) => `👤 ${r.full_name || "—"}\n✉️ ${r.email}`;
+const crmAccessKb = (uid: string) => ({
+  inline_keyboard: [
+    [{ text: "✅ Ruxsat berish", callback_data: `cg:ok:${uid}` }, { text: "⛔ Rad etish", callback_data: `cg:no:${uid}` }],
+    [{ text: "👑 Bu men (egasi)", callback_data: `cg:own:${uid}` }],
+  ],
+});
+
+async function crmAccess(req: Request): Promise<Response> {
+  const headers = { ...HEAD, ...crmCors(req) };
+  const reply = (o: Record<string, unknown>, status = 200) => new Response(JSON.stringify(o), { status, headers });
+  if (req.method !== "POST") return reply({ error: "POST only" }, 405);
+  const jwt = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!jwt) return reply({ error: "no_token" }, 401);
+  const { data: got, error } = await sb.auth.getUser(jwt);
+  const user = got?.user;
+  if (error || !user?.id || !user.email) return reply({ error: "bad_token" }, 401);
+  const name = String(user.user_metadata?.full_name ?? user.user_metadata?.name ?? "").trim().slice(0, 120) || null;
+  const ins = await sb.from("crm_staff").upsert({ user_id: user.id, email: String(user.email).slice(0, 200), full_name: name }, { onConflict: "user_id", ignoreDuplicates: true });
+  if (ins.error) return reply({ error: "save_failed" }, 500);
+  const { data: row } = await sb.from("crm_staff").select("email,full_name,status,role,notified_at").eq("user_id", user.id).maybeSingle();
+  const staff = row as StaffRow | null;
+  if (!staff) return reply({ error: "save_failed" }, 500);
+  if (staff.status !== "pending") return reply({ status: staff.status });
+  const recent = staff.notified_at && Date.now() - Date.parse(staff.notified_at) < 10 * 60 * 1000;
+  if (!recent) {
+    const { data: owners } = await sb.from("tg_chatlar").select("chat_id").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+    let sent = 0;
+    for (const o of owners ?? []) {
+      const r = await send(Number(o.chat_id), `🔐 CRM’ga kirish so‘rovi (Google)\n${crmStaffWho(staff)}\n\nRuxsat bersangiz, bo‘limlarni CRM → «Доступ» sahifasida belgilaysiz.`, crmAccessKb(user.id));
+      if (r?.ok) sent++;
+    }
+    if (sent) await sb.from("crm_staff").update({ notified_at: new Date().toISOString() }).eq("user_id", user.id);
+  }
+  return reply({ status: "pending" });
+}
+
+// Кнопки «cg:…» под запросом. «Bu men» сначала переспрашивает: Google-аккаунт станет владельцем CRM.
+async function crmAccessDecision(cb: any, from: number, answer: (t?: string) => Promise<any>, card: (t: string, kb?: unknown) => Promise<any>) {
+  const g = /^cg:(ok|no|own|own2|back):([0-9a-f-]{36})$/.exec(String(cb.data ?? ""));
+  if (!g) return false;
+  const [, action, uid] = g;
+  const { data } = await sb.from("crm_staff").select("email,full_name,status,role,notified_at").eq("user_id", uid).maybeSingle();
+  const staff = data as StaffRow | null;
+  if (!staff) { await answer("Topilmadi"); return true; }
+  if (action === "back") { await answer(); await card(`🔐 CRM’ga kirish so‘rovi (Google)\n${crmStaffWho(staff)}`, crmAccessKb(uid)); return true; }
+  if (action === "own") {
+    await answer();
+    await card(`👑 Bu Google-akkaunt sizniki va CRM egasi bo‘lsinmi?\n${crmStaffWho(staff)}\n\nEgasi CRM’ning hamma bo‘limini ko‘radi va boshqalarga ruxsat beradi.`,
+      { inline_keyboard: [[{ text: "👑 Ha, bu men", callback_data: `cg:own2:${uid}` }, { text: "⬅️ Orqaga", callback_data: `cg:back:${uid}` }]] });
+    return true;
+  }
+  const patch = action === "no" ? { status: "blocked" }
+    : action === "own2" ? { status: "approved", role: "owner", sections: CRM_ALL_SECTIONS }
+    : { status: "approved", role: "staff", sections: CRM_DEFAULT_SECTIONS };
+  const upd = await sb.from("crm_staff").update({ ...patch, decided_at: new Date().toISOString(), decided_by: from }).eq("user_id", uid);
+  if (upd.error) { await answer("Xato, qayta urining"); return true; }
+  const verdict = action === "no" ? "⛔ Rad etildi" : action === "own2" ? "👑 Egasi sifatida ruxsat berildi" : "✅ Ruxsat berildi (bo‘limlar: Lidlar, Skript)";
+  await answer(action === "no" ? "Rad etildi" : "Ruxsat berildi");
+  await card(`${verdict}\n${crmStaffWho(staff)}\n\nO‘zgartirish: CRM → «Доступ».`);
+  return true;
+}
+
 // Skript operatorlari: tugmalar va ro‘yxat eduteach-bot da ishlanadi (x-crm-secret = crm_maxfiy.tg_ichki).
 async function toSkript(action: string, payload: Record<string, unknown>): Promise<boolean> {
   const { data } = await sb.from("crm_maxfiy").select("qiymat").eq("kalit", "tg_ichki").maybeSingle();
@@ -150,6 +230,7 @@ async function onCallback(cb: any) {
     cb.message?.chat?.id
       ? tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text, ...(kb ? { reply_markup: kb } : {}) })
       : Promise.resolve(null);
+  if (await crmAccessDecision(cb, from, answer, card)) return;
 
   // O‘chirish: avval tasdiq, keyin yozuv butunlay o‘chadi. Faqat admin yozuvlari — rahbar o‘zini o‘chira olmaydi.
   const d = /^(del|delok|delno):(\d{1,15})$/.exec(String(cb.data ?? ""));
@@ -658,6 +739,10 @@ async function aiLab(body: Record<string, unknown>) {
 
 Deno.serve(async (req: Request) => {
   const token = botToken();
+  if (new URL(req.url).searchParams.get("crm_access") === "1") {
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: crmCors(req) });
+    return await crmAccess(req);
+  }
   if (new URL(req.url).searchParams.get("setup") === "1") return await setup();
   if (new URL(req.url).searchParams.get("ai_backfill") === "1") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
