@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-36";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-37";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -2065,7 +2065,7 @@ async function renderMoneyBlock(host) {
   const suspects = Array.isArray(report.suspects) ? report.suspects : [];
   if (suspects.length) host.appendChild(moneyReconcile(suspects, () => renderMoneyBlock(host)));
 
-  host.appendChild(moneyPaymentsList(Array.isArray(report.items) ? report.items : []));
+  host.appendChild(moneyPaymentsList(Array.isArray(report.items) ? report.items : [], () => renderMoneyBlock(host)));
 }
 // Все платежи месяца (решение владельца 2026-11-30: «кто добавил, какой платёж поступил и откуда»): по дате оплаты —
 // у квитанции это её дата, у связанного с квитанцией платежа CRM — дата квитанции; новые сверху (порядок задаёт база).
@@ -2074,7 +2074,7 @@ function moneyWhenText(iso) {
   const time = callbackTimeText(iso);
   return time.endsWith(" 00:00") ? time.slice(0, 5) : time;
 }
-function moneyPaymentsList(items) {
+function moneyPaymentsList(items, onChange) {
   const list = dashboardEl("section", "money-list");
   const head = dashboardEl("div", "money-list-head");
   const title = dashboardEl("h3"); title.append(dashboardEl("span", "", "Все платежи месяца"), " ", dashboardEl("small", "", String(items.length)));
@@ -2097,7 +2097,16 @@ function moneyPaymentsList(items) {
     const by = dashboardEl("small", "money-row-by");
     by.append(dashboardEl("span", "money-row-label", "Внёс"), " ", dashboardEl("span", "", String(item.added_by || "—")));
     main.append(dashboardEl("b", "money-row-who", String(item.who || "").trim() || "Без имени"), what, from, by);
-    node.append(main, dashboardEl("b", Number(item.amount) < 0 ? "dash-row-debt" : "dash-row-paid", moneyText(item.amount)));
+    const side = dashboardEl("div", "money-row-side");
+    side.appendChild(dashboardEl("b", Number(item.amount) < 0 ? "dash-row-debt" : "dash-row-paid", moneyText(item.amount)));
+    // Удалить можно платёж CRM и квитанцию; оплаты бота и Payme исправляют в «Boshqaruv» (там баланс семьи и доли).
+    if (item.src === "crm" || item.src === "receipt") {
+      const del = dashboardEl("button", "money-row-del", "Удалить");
+      del.type = "button"; del.title = "Удалить платёж";
+      del.onclick = () => openMoneyCancelDialog(item, onChange);
+      side.appendChild(del);
+    }
+    node.append(main, side);
     return node;
   };
   const draw = () => {
@@ -2126,6 +2135,53 @@ function moneyPaymentsList(items) {
   list.appendChild(body);
   draw();
   return list;
+}
+// «Удалить платёж» (просьба владельца 2026-11-30): база ничего не стирает — платёж CRM отменяется, квитанция
+// тоже (причина обязательна, как в Kvitansiya). Связанная квитанция платежа CRM остаётся и считается отдельно.
+function openMoneyCancelDialog(item, onDone) {
+  document.getElementById("moneyCancelDialog")?.remove();
+  const isReceipt = item.src === "receipt";
+  const dialog = document.createElement("dialog");
+  dialog.id = "moneyCancelDialog"; dialog.className = "callback-dialog money-dialog";
+  dialog.addEventListener("cancel", () => dialog.remove());
+  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>Удалить платёж?</h2><p class="subtle money-cancel-what"></p></div>'
+    + '<p class="call-info money-cancel-info"></p>'
+    + '<label class="callback-calendar"><span class="money-cancel-label"></span><textarea class="script-input script-textarea" id="moneyCancelReason" rows="2" maxlength="300"></textarea></label>'
+    + '<div class="callback-message hidden" id="moneyCancelMessage" role="status"></div>'
+    + '<div class="callback-actions"><button type="button" class="button danger" id="moneyCancelYes">Удалить</button><button type="button" class="button secondary" id="moneyCancelNo">Не удалять</button></div></form>';
+  document.body.appendChild(dialog);
+  const q = (selector) => dialog.querySelector(selector);
+  const what = q(".money-cancel-what");
+  what.append(dashboardEl("b", "", String(item.who || "").trim() || "Без имени"), " · " + moneyText(item.amount) + " · " + moneyWhenText(item.at) + " · ", dashboardEl("span", "", moneySourceLabels[item.src] || item.src));
+  if (item.receipt_no) what.append(" · 🧾 №" + item.receipt_no);
+  const info = q(".money-cancel-info");
+  info.appendChild(dashboardEl("span", "", isReceipt
+    ? "Квитанция будет отменена, как в Kvitansiya, и перестанет считаться в поступлениях. Её номер останется в книге квитанций."
+    : "Платёж пропадёт из поступлений и долгов. В карточке ученика он останется как отменённый."));
+  if (!isReceipt && item.linked) info.append(" ", dashboardEl("span", "", "У платежа есть квитанция — она останется и будет считаться отдельно. Если денег не было, удалите и её."));
+  q(".money-cancel-label").textContent = isReceipt ? "Причина (обязательно)" : "Причина (необязательно)";
+  const say = (text) => { q("#moneyCancelMessage").textContent = text; q("#moneyCancelMessage").classList.toggle("hidden", !text); };
+  const finish = () => { dialog.close(); dialog.remove(); };
+  q("#moneyCancelNo").onclick = finish;
+  q("#moneyCancelYes").onclick = async () => {
+    const reason = q("#moneyCancelReason").value.trim();
+    if (isReceipt && reason.length < 3) { say("Напишите причину — хотя бы 3 буквы."); return; }
+    const buttons = dialog.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    const result = await db.rpc("crm_money_cancel", { p_src: item.src, p_ref: item.ref, p_reason: reason || null });
+    buttons.forEach((button) => { button.disabled = false; });
+    const error = result.error ? "failed" : result.data?.ok ? "" : result.data?.error || "failed";
+    if (error) {
+      say(error === "forbidden" ? "Нет прав на этот раздел."
+        : error === "not_found" ? "Платёж не найден — возможно, его уже удалили. Обновите страницу."
+        : error === "bot_receipt" ? "Эту квитанцию выписал бот — исправьте оплату в «Boshqaruv»."
+        : error === "reason" ? "Напишите причину — хотя бы 3 буквы."
+        : "Не удалось удалить. Попробуйте ещё раз.");
+      return;
+    }
+    finish(); toast("Платёж удалён"); onDone();
+  };
+  dialog.showModal();
 }
 // Сверка: квитанция с тем же телефоном, что у платежа в CRM, — возможно, это одни и те же деньги.
 function moneyReconcile(suspects, onChange) {

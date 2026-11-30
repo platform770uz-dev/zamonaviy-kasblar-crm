@@ -1224,3 +1224,9 @@ h1,h2,h3{color:var(--navy)}
 .money-src.is-crm{color:var(--blue)}.money-src.is-bot{color:#7a4ad9}.money-src.is-payme{color:#0b8aa6}.money-src.is-receipt{color:#a35a00}
 .money-row>b{font-size:14px;white-space:nowrap}
 .money-row.is-refund .money-row-who{color:#a63834}
+
+/* ---------- superayiq-4: «Удалить платёж» в списке платежей (2026-11-30) ---------- */
+.money-row-side{display:grid;justify-items:end;gap:6px}
+.money-row-del{min-height:30px;padding:0 10px;border:1px solid #f1d7d7;border-radius:8px;background:#fff;color:#b42318;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.money-row-del:hover{background:#fff5f4}
+.money-cancel-what{margin:4px 0 0;font-size:13px;overflow-wrap:anywhere}
