@@ -5,7 +5,7 @@
 
 ## Где что лежит
 
-- **Сайт CRM**: https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/ — файлы в корне репозитория, GitHub Pages публикует ветку `main`.
+- **Сайт CRM**: https://crm.superayiq.uz/ (с 2026-11-30; файл `CNAME`, HTTPS включён) — файлы в корне репозитория, GitHub Pages публикует ветку `main`. Старый адрес https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/… GitHub сам перенаправляет на новый с тем же путём, поэтому прежние ссылки (`dars-yoli`, `vakansiya`, листы уроков, политика конфиденциальности) работают. Сайт SUPER AYIQ — https://superayiq.uz/ (репозиторий `superayiq.uz`). DNS обоих — в зоне aHOST (clients.ahost.uz → Мои домены → superayiq.uz → DNS-хостинг): `@` A на 4 адреса GitHub Pages, `www` и `crm` — CNAME на `platform770uz-dev.github.io`.
   - `index.html` — разметка, версии файлов (`?v=polish-N`), ключ Supabase publishable (публичный по замыслу, защита — RLS).
   - `app.js` — вся логика CRM: вход, вкладки, лиды, очередь звонков, запись звонка и архив, ученики и оплаты, дашборд, скрипт.
   - `styles.css` — стили; правки добавляются слоями `/* ---------- polish-N ---------- */` в конце файла.
@@ -89,7 +89,7 @@ Mini App ботов — отдельные репозитории аккаунт
 
 1. **Сайт.** Коммит и push в `main` — GitHub Pages обновит сайт за 1–2 минуты.
    Если менялись `styles.css`, `app.js` или `uz-phrases.js`, подними версию `?v=polish-N` в `index.html` (у `styles.css` и `app.js`) и в импорте `uz-phrases.js` в начале `app.js`, иначе у операторов останется старый файл из кэша.
-   Проверить, что сайт обновился: `curl -s https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/ | grep -o 'app.js?v=[^"]*'`.
+   Проверить, что сайт обновился: `curl -s https://crm.superayiq.uz/ | grep -o 'app.js?v=[^"]*'`.
 2. **Функции.** Деплой из файлов репозитория через Supabase CLI (см. «Доступ к Supabase из облака» ниже) — код уходит ровно таким, как в репозитории. Коннектор (`deploy_edge_function`) — запасной путь: код приходится передавать текстом, в больших файлах легко ошибиться.
    `verify_jwt` оставляй как в таблице: почти у всех `false`, значит в команде нужен `--no-verify-jwt`, иначе вебхуки Telegram и Meta перестанут проходить.
    Копии в репозитории могут отставать от развёрнутых: перед деплоем из репозитория сверь код с `get_edge_function`. После деплоя закоммить тот же код.
@@ -119,19 +119,26 @@ $SB secrets list --remote uzivivmrixstxjvzkksz       # имена и SHA-256 з�
 
 ## Вход через Google и вид SUPER AYIQ (с 2026-11-30)
 
-Решения владельца (опрос 2026-11-30): CRM целиком в стиле SUPER AYIQ, позже — на адресе `crm.superayiq.uz`. Вход — только через Google-аккаунт, PIN убрать. Входят владелец и админы/менеджеры; операторы и учителя — нет (у них свои Mini App). Права — каждому вручную, по разделам. Новый сотрудник входит через Google, владелец подтверждает в Telegram. В Telegram — тоже только Google: кнопка бота будет открывать CRM в браузере (Google не пускает вход во встроенном окне Telegram). Порядок работ: сначала вид + вход через Google, потом разделы (ниже).
+Решения владельца (опрос 2026-11-30): CRM целиком в стиле SUPER AYIQ, на адресе `crm.superayiq.uz` (переехала 2026-11-30). Вход — только через Google-аккаунт, PIN убрать. Входят владелец и админы/менеджеры; операторы и учителя — нет (у них свои Mini App). Права — каждому вручную, по разделам. Новый сотрудник входит через Google, владелец подтверждает в Telegram. В Telegram — тоже только Google: кнопка бота будет открывать CRM в браузере (Google не пускает вход во встроенном окне Telegram). Порядок работ: сначала вид + вход через Google, потом разделы (ниже).
 
 - **Вид**: тёмно-синий `#0d2557`, синий `#1f5fe0`, оранжевый `#ff7a00`, шрифт Poppins. Зелёные цвета прежней темы заменены в `styles.css` на месте, остальное — слой `/* superayiq-1 */` в конце файла. Цвета статусов (оплачено, ошибка) прежние.
-- **Переключатели** в `index.html`, `SUPABASE_CONFIG`: `googleLogin: true` показывает «Войти через Google», `pinLogin: false` спрячет PIN. Пока владелец не вошёл через Google, PIN и вход по ссылке из бота работают как раньше.
+- **Переключатели** в `index.html`, `SUPABASE_CONFIG`: `googleLogin: true` показывает «Войти через Google», `pinLogin: false` прячет PIN — так с 2026-11-30, вместе с переездом на `crm.superayiq.uz` (решение владельца: на новом адресе вход только через Google). Функции входа по PIN (`crm-web-login`), по ссылке из бота (`crm-browser-login`) и из Mini App (`crm-telegram-login`) принимают запросы только со старого адреса, поэтому на новом не работают.
 - **Supabase Auth**: провайдер Google (OAuth-клиент в Google Cloud, проект `super-ayiq-crm`, статус «In production»; секрет клиента — только в панели Supabase). Регистрация новых пользователей включена, но хук «Before User Created» `public.hook_crm_signup_google_only` пропускает только Google и служебные входы (в `app_metadata` есть `crm_telegram_chat_id` или `crm_web_pin`), остальным — 403. Redirect URLs: `https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/**` и `https://crm.superayiq.uz/**`.
 - **Таблица `crm_staff`** (только service role; миграция `20261130150000_crm_google_access.sql`): Google-аккаунт → `status` (pending, approved, blocked), `role` (owner, staff), `sections`. Разделы: `dashboard`, `leads`, `script`, `vacancies`, `archive`, `tabs`; `money`, `students`, `operators` — для будущих разделов. `private.is_crm_owner()` и `crm_private.has_crm_access()` учитывают `crm_staff`, поэтому RLS и прежние проверки работают без правок.
 - **RPC**: `crm_access_me()` — кто я (`owner`, `legacy` — прежний вход, `status`, `sections`); `crm_staff_list()` и `crm_staff_update(p_user, p_status, p_sections, p_role)` — только владелец, страница «Доступ». Владелец не может заблокировать или понизить сам себя.
 - **Как входит новый сотрудник**: Google → `crm_access_me` даёт `new` → страница шлёт свой JWT в `teachnova-bot?crm_access=1` → строка `pending`, владельцам в @teachnova_bot «🔐 CRM’ga kirish so‘rovi (Google)» с кнопками `cg:ok|no|own:<uid>` (повтор — не чаще раза в 10 минут) → страница каждые 10 секунд спрашивает `crm_access_me` и сама открывает CRM. «Ruxsat berish» даёт разделы «Лиды» и «Скрипт», остальное владелец отмечает в CRM → «Доступ». «Bu men (egasi)» переспрашивает и делает аккаунт владельцем (все разделы). Кнопки обрабатывает `onCallback`, который пускает только владельца из `tg_chatlar`.
 - **В `app.js`**: `canSection`, `canPage`, `applySectionNav` прячут от сотрудника чужие разделы и вкладки; у владельца и прежних входов (`legacy`) видно всё. `finishGoogleRedirect` разбирает возврат от Google (`#access_token` или `?code`), `ensureAccess` и `showAccessWait` — экран ожидания.
 - **Как задеплоен `teachnova-bot`** (с 2026-11-30): обёрткой с импортом файла из этого репозитория на конкретном коммите, как `sik-lite`.
+- **Переезд на `crm.superayiq.uz`** (2026-11-30, «прямо сейчас» по слову владельца): CNAME `crm` в aHOST и custom domain в GitHub Pages — в один заход (висящий CNAME на GitHub Pages может занять кто угодно), сертификат выдан за минуты, «Enforce HTTPS» включён. Что поменялось вместе с ним:
+  - `teachnova-bot`: `CRM_SITE` = новый адрес; CRM открывается кнопкой-ссылкой в браузере (`crmButton`), а не Mini App: Google не пускает вход во встроенном окне Telegram. Кнопка «📊 CRM» внизу, `/crm` и старые `/login`, «🔑 CRM’ga kirish havolasi» присылают ссылку; кнопка меню — список команд (`?setup=1` вызван). Одноразовых ссылок входа больше нет;
+  - `tg-bot`: кнопка «CRM» у владельца — ссылка на новый адрес, без одноразового токена;
+  - разрешённые адреса (CORS) — старый и новый: `vacancy-assessment` (анкета на странице вакансий), `yba-subscription-payment` (панель архива), `teachnova-bot?crm_access=1`; «Dars yoʻli» — секрет `TEZ_AYTISH_ORIGINS` в проекте `trxnsqpdekokqvtefxlt` = `https://platform770uz-dev.github.io,https://crm.superayiq.uz` (его читают `tez-aytish-route`, `tez-aytish-teacher`, `tez-aytish-api`);
+  - `yba-parent-api` не трогали: его CORS и раньше отвечал адресом с путём (`…/yosh-blogerlar-miniapp`), то есть браузерные запросы к нему не проходили ни с какого адреса;
+  - Supabase Auth: Redirect URLs уже содержат `https://crm.superayiq.uz/**`; Site URL — по умолчанию `http://localhost:3000` (не мешает, пока адрес возврата в списке);
+  - localStorage привязан к адресу: на новом адресе все входят заново, порядок и названия пунктов бокового меню (`nav-archive.js`) и язык настраиваются заново.
 - **Не сделано**:
-  - после входа владельца через Google: `pinLogin: false`, отключить вход по PIN (`crm-web-login`) и по ссылке из бота, убрать прежние пути из `has_crm_access`, закрыть вход операторам;
-  - `crm.superayiq.uz`: CNAME `crm` → `platform770uz-dev.github.io` в зоне aHOST и custom domain в GitHub Pages — в один заход (висящий CNAME на GitHub Pages может занять кто угодно). Затем `CRM_SITE` в `teachnova-bot` и ссылки `tg-bot` — на новый адрес и в браузер, а не Mini App. Старые ссылки (`dars-yoli`, `vakansiya`, политика конфиденциальности) GitHub перенаправит сам;
+  - отключить функции входа по PIN (`crm-web-login`) и по ссылке из бота (`crm-browser-login`, `crm-telegram-login`), убрать прежние пути из `has_crm_access`, закрыть вход операторам (владелец скажет, кто из `tg_chatlar` — операторы); пока через Google вошёл только владелец, админы входят через Google и ждут подтверждения;
+  - `ROUTE_URL` в `tez-aytish-route` и ссылки на CRM в остальных функциях (`sik-lite`, `eduteach-bot`, `meta-yba-webhook`, листы уроков в `tez_aytish_course_lessons.sheet_url`) — ещё на старом адресе, работают через перенаправление GitHub;
   - разделы «Ученики и долги» и «Операторы и сделки» — решения ниже («Поступления» сделаны, см. следующий раздел).
 
 **Решения владельца по следующим разделам** (опрос 2026-11-30):
