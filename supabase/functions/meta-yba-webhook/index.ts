@@ -11,7 +11,8 @@
 //     а у лидов ещё не проверенных форм академии сохраняются ответы анкеты, чтобы при ошибке перенести их без потерь;
 //  2) повторная доставка того же лида ничего не меняет; тот же телефон в списке не дублируется, а увеличивает
 //     счётчик заявок (как при загрузке Excel);
-//  3) при отказе в meta_webhook_debug пишется этап и причина (без токенов и данных лида);
+//  3) при отказе в meta_webhook_debug пишется этап и причина (без токенов и данных лида); имя и телефон ищутся и по
+//     похожим подписям, а если стандартных полей Meta нет — там же список полей лида (имя поля, длина, цифры; v37);
 //  4) лиды академии владелец и админы получают сразу, круглосуточно; операторы колл-центра (skript_operatorlar,
 //     @eduteachuz_bot) — через очередь operator_notifications только в рабочее время (функция operator-notify).
 // Секреты (Supabase Function secrets): META_WEBHOOK_VERIFY_TOKEN, META_APP_SECRET, META_PAGE_ACCESS_TOKEN,
@@ -172,6 +173,44 @@ function findValue(fields: Map<string, string>, exact: string[], contains: strin
   return "";
 }
 
+// Имя и телефон из ответов формы: сначала стандартные поля Meta (full_name, phone_number) и наши подписи,
+// потом first_name + last_name и похожие подписи (в том числе по-русски), потом телефон по виду значения.
+// how = exact | fuzzy — как нашли (fuzzy пишется в meta_webhook_debug, чтобы увидеть, какие поля прислала Meta).
+function contactOf(fields: Map<string, string>, nameExact: string[]): { name: string; phone: string; how: string } {
+  let name = findValue(fields, nameExact);
+  let phone = findValue(fields, ["phone_number", "phone", "telefon", "telefon raqami", "mobile_number", "mobil raqam"]);
+  let how = "exact";
+  if (!name) {
+    name = [findValue(fields, ["first_name"]), findValue(fields, ["last_name"])].filter(Boolean).join(" ");
+    if (!name) name = findValue(fields, [], ["name", "ism", "fio", "имя", "фио"]);
+    if (name) how = "fuzzy";
+  }
+  if (!phone) {
+    phone = findValue(fields, [], ["phone", "telefon", "телефон", "raqam", "номер", "mobile"]);
+    if (!phone) {
+      for (const value of fields.values()) {
+        if (/^\+?[\d\s().-]{9,20}$/.test(value) && (value.match(/\d/g) ?? []).length >= 9) {
+          phone = value;
+          break;
+        }
+      }
+    }
+    if (phone) how = "fuzzy";
+  }
+  return { name, phone, how };
+}
+
+// Для диагностики: какие поля прислала Meta — имя поля, длина значения и сколько в нём цифр. Самих данных нет.
+function fieldShape(fieldData: unknown): string {
+  if (!Array.isArray(fieldData)) return `field_data: ${fieldData === undefined ? "нет" : typeof fieldData}`;
+  return fieldData.map((raw) => {
+    const item: Record<string, unknown> = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const values = item.values;
+    const value = Array.isArray(values) ? values.map(String).join(", ") : String(values ?? "");
+    return `${String(item.name ?? "?").slice(0, 28)}:${value.length}/${(value.match(/\d/g) ?? []).length}`;
+  }).join(" | ") || "field_data: пусто";
+}
+
 // Стандартные поля Meta (контакты и профиль) — не вопросы анкеты, в определении вакансии не участвуют
 // (иначе, например, «job_title» в анкете для родителей выглядел бы как вакансия).
 const STANDARD_FIELDS = new Set([
@@ -206,7 +245,7 @@ function looksLikeVacancy(fieldData: unknown): boolean {
 
 // Ответы на вопросы анкеты без контактных полей (имя, телефон).
 function formAnswers(fields: Map<string, string>): Record<string, string> {
-  const contactTerms = ["name", "ism", "fio", "phone", "telefon", "mobile", "raqam"];
+  const contactTerms = ["name", "ism", "fio", "phone", "telefon", "mobile", "raqam", "имя", "фио", "телефон", "номер"];
   return Object.fromEntries([...fields].filter(([label]) => !contactTerms.some((term) => label.includes(term))));
 }
 
@@ -315,10 +354,16 @@ async function saveCandidate(lead: Record<string, unknown>, routes: FormRoutes) 
   const formId = String(lead.form_id ?? "");
   if (!/^\d{1,128}$/.test(leadId) || !routes.hr.has(formId)) return { ignored: true };
   const fields = fieldValues(lead.field_data);
-  const fullName = findValue(fields, ["full_name", "name", "ism", "ism familiya", "fio"]);
-  const phone = findValue(fields, ["phone_number", "phone", "telefon", "telefon raqami", "mobile_number", "mobil raqam"]);
-  const isTestLead = /<test lead/i.test(`${fullName} ${phone}`);
-  if (!fullName || !phone || (!isTestLead && !/\d/.test(phone))) throw new Error("Required lead fields are missing");
+  const contact = contactOf(fields, ["full_name", "name", "ism", "ism familiya", "fio"]);
+  const phone = contact.phone;
+  const isTestLead = /<test lead/i.test(`${contact.name} ${phone}`);
+  if (!phone || (!isTestLead && !/\d/.test(phone))) {
+    await trace("lead_fields", `missing hr ${formId}: ${fieldShape(lead.field_data)}`);
+    throw new Error("Required lead fields are missing");
+  }
+  if (contact.how !== "exact") await trace("lead_fields", `fuzzy hr ${formId}: ${fieldShape(lead.field_data)}`);
+  // Без имени кандидат всё равно сохраняется: по телефону с ним можно связаться.
+  const fullName = contact.name || "Без имени";
   const candidateName = isTestLead ? "TEST Facebook кандидат" : fullName;
   const candidatePhone = isTestLead ? "+998000000000" : phone;
   const vacancy = routes.names.get(formId) ?? `форма ${formId}`;
@@ -369,12 +414,17 @@ async function saveAndNotify(lead: Record<string, unknown>, routes: FormRoutes) 
   if (!createdAtRaw || Number.isNaN(Date.parse(createdAtRaw))) throw new Error("Invalid Meta lead timestamp");
   const createdAt = new Date(createdAtRaw).toISOString();
   const fields = fieldValues(lead.field_data);
-  const fullName = findValue(fields, ["full_name", "name", "ism", "parent name", "ota-ona ismi", "ota onaning ismi"]);
-  const phone = findValue(fields, ["phone_number", "phone", "telefon", "telefon raqami", "mobile_number", "mobil raqam"]);
+  const contact = contactOf(fields, ["full_name", "name", "ism", "parent name", "ota-ona ismi", "ota onaning ismi"]);
+  const fullName = contact.name;
+  const phone = contact.phone;
   // Тестовая заявка из Lead Ads Testing содержит заглушки «<test lead: dummy data ...>»: сохраняем её
   // как «TEST Facebook lead» с фиктивным номером, чтобы проверить всю цепочку; в Telegram она с пометкой 🧪.
   const isTestLead = /<test lead/i.test(`${fullName} ${phone}`);
-  if (!fullName || !phone || (!isTestLead && !/\d/.test(phone))) throw new Error("Required lead fields are missing");
+  if (!fullName || !phone || (!isTestLead && !/\d/.test(phone))) {
+    await trace("lead_fields", `missing academy ${formId}: ${fieldShape(lead.field_data)}`);
+    throw new Error("Required lead fields are missing");
+  }
+  if (contact.how !== "exact") await trace("lead_fields", `fuzzy academy ${formId}: ${fieldShape(lead.field_data)}`);
   const leadName = isTestLead ? "TEST Facebook lead" : fullName;
   const leadPhone = isTestLead ? "+998000000000" : phone;
   const phoneKey = normalizePhone(leadPhone);
