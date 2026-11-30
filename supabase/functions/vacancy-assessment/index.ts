@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const ALLOWED_ORIGINS = new Set([
+  "https://crm.superayiq.uz",
   "https://platform770uz-dev.github.io",
   "http://localhost:8000",
   "http://127.0.0.1:8000",
