@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-35";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-36";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -1875,7 +1875,7 @@ async function renderDashboard() {
   const perDay = new Map(days.map((key) => [key, 0]));
   for (const row of paymentRows) { const key = tashkentDateKey(new Date(row.paid_at)); if (perDay.has(key)) perDay.set(key, perDay.get(key) + Number(row.amount)); }
   const chart = dashboardEl("section", "dash-card");
-  chart.appendChild(dashboardEl("h2", "", "Поступления по дням"));
+  chart.appendChild(dashboardEl("h2", "", "Оплаты в CRM по дням"));
   const maxDay = Math.max(1, ...perDay.values());
   const columns = dashboardEl("div", "dash-columns");
   for (const [key, amount] of perDay) {
@@ -1902,22 +1902,8 @@ async function renderDashboard() {
     row.onclick = () => { if (item.record) openStudentCard(tab, item.record, () => renderDashboard()); };
     debts.appendChild(row);
   }
-  // Последние платежи
-  const recent = dashboardEl("section", "dash-card");
-  recent.appendChild(dashboardEl("h2", "", "Последние платежи"));
-  const lastPayments = [...paymentRows].sort((a, b) => Date.parse(b.paid_at) - Date.parse(a.paid_at)).slice(0, 8);
-  if (!lastPayments.length) recent.appendChild(dashboardEl("p", "subtle", "Платежей пока нет."));
-  for (const payment of lastPayments) {
-    const record = recordById.get(payment.record_id);
-    const row = dashboardEl("div", "dash-row is-static");
-    const who = dashboardEl("span", "dash-row-main");
-    who.append(dashboardEl("b", "", String(record?.values?.["Имя"] || "Без имени")), dashboardEl("small", "", callbackTimeText(payment.paid_at) + (payment.note ? " · " + payment.note : "")));
-    row.append(who, dashboardEl("b", "dash-row-paid", moneyText(payment.amount)));
-    recent.appendChild(row);
-  }
-  const lists = dashboardEl("div", "dash-two");
-  lists.append(debts, recent);
-  page.appendChild(lists);
+  // Платежи — в блоке «Поступления» вверху (все источники, по дате оплаты); здесь только долги.
+  page.appendChild(debts);
 }
 // ---------- Поступления по месяцам (решения владельца 2026-11-30) ----------
 // Отчёт считает база (crm_money_report): оплаты в CRM, бот Super Intellekt Kids, Payme и квитанции, которые не
@@ -2079,30 +2065,67 @@ async function renderMoneyBlock(host) {
   const suspects = Array.isArray(report.suspects) ? report.suspects : [];
   if (suspects.length) host.appendChild(moneyReconcile(suspects, () => renderMoneyBlock(host)));
 
-  // Платежи месяца: сначала новые; длинный список — по кнопке.
-  const items = Array.isArray(report.items) ? report.items : [];
+  host.appendChild(moneyPaymentsList(Array.isArray(report.items) ? report.items : []));
+}
+// Все платежи месяца (решение владельца 2026-11-30: «кто добавил, какой платёж поступил и откуда»): по дате оплаты —
+// у квитанции это её дата, у связанного с квитанцией платежа CRM — дата квитанции; новые сверху (порядок задаёт база).
+// Фильтр по источнику; длинный список — по кнопке.
+function moneyWhenText(iso) {
+  const time = callbackTimeText(iso);
+  return time.endsWith(" 00:00") ? time.slice(0, 5) : time;
+}
+function moneyPaymentsList(items) {
   const list = dashboardEl("section", "money-list");
-  const listHead = dashboardEl("h3"); listHead.append(dashboardEl("span", "", "Платежи месяца"), " ", dashboardEl("small", "", String(items.length)));
-  list.appendChild(listHead);
-  if (!items.length) list.appendChild(dashboardEl("p", "subtle", "В этом месяце платежей нет."));
-  const rows = items.map((item) => {
-    const row = dashboardEl("div", "dash-row is-static money-row" + (Number(item.amount) < 0 ? " is-refund" : ""));
-    const who = dashboardEl("span", "dash-row-main");
-    const meta = dashboardEl("small");
-    meta.append(moneyDayText(item.at), " · ", dashboardEl("span", "", moneySourceLabels[item.src] || item.src), " · ", dashboardEl("span", "", moneyMethodLabels[item.method] || item.method));
-    if (item.receipt_no) meta.append(" · ", dashboardEl("span", "money-receipt-no", "🧾 №" + item.receipt_no));
-    who.append(dashboardEl("b", "", String(item.who || "").trim() || "Без имени"), meta);
-    row.append(who, dashboardEl("b", Number(item.amount) < 0 ? "dash-row-debt" : "dash-row-paid", moneyText(item.amount)));
-    return row;
-  });
-  rows.slice(0, 15).forEach((row) => list.appendChild(row));
-  if (rows.length > 15) {
-    const more = dashboardEl("button", "button secondary money-more", "Показать все");
-    more.type = "button";
-    more.onclick = () => { rows.slice(15).forEach((row) => list.insertBefore(row, more)); more.remove(); };
-    list.appendChild(more);
+  const head = dashboardEl("div", "money-list-head");
+  const title = dashboardEl("h3"); title.append(dashboardEl("span", "", "Все платежи месяца"), " ", dashboardEl("small", "", String(items.length)));
+  head.append(title, dashboardEl("p", "subtle", "По дате оплаты, новые сверху. У платежа с квитанцией — дата квитанции."));
+  list.appendChild(head);
+  if (!items.length) { list.appendChild(dashboardEl("p", "subtle", "В этом месяце платежей нет.")); return list; }
+  const sources = ["crm", "bot", "payme", "receipt"].filter((src) => items.some((item) => item.src === src));
+  let filter = "all", open = false;
+  const chips = dashboardEl("div", "money-filters");
+  const body = dashboardEl("div", "money-rows");
+  const row = (item) => {
+    const node = dashboardEl("div", "money-row" + (Number(item.amount) < 0 ? " is-refund" : ""));
+    const main = dashboardEl("div", "money-row-main");
+    const what = dashboardEl("small", "money-row-what");
+    what.append(dashboardEl("b", "", moneyWhenText(item.at)), " · ", dashboardEl("span", "", moneyDirectionLabels[item.direction] || item.direction));
+    if (item.note) what.append(" · ", dashboardEl("span", "", String(item.note)));
+    const from = dashboardEl("small", "money-row-from");
+    from.append(dashboardEl("span", "money-row-label", "Откуда"), " ", dashboardEl("span", "money-src is-" + item.src, moneySourceLabels[item.src] || item.src), " · ", dashboardEl("span", "", moneyMethodLabels[item.method] || item.method));
+    if (item.receipt_no) from.append(" · ", dashboardEl("span", "money-receipt-no", "🧾 №" + item.receipt_no));
+    const by = dashboardEl("small", "money-row-by");
+    by.append(dashboardEl("span", "money-row-label", "Внёс"), " ", dashboardEl("span", "", String(item.added_by || "—")));
+    main.append(dashboardEl("b", "money-row-who", String(item.who || "").trim() || "Без имени"), what, from, by);
+    node.append(main, dashboardEl("b", Number(item.amount) < 0 ? "dash-row-debt" : "dash-row-paid", moneyText(item.amount)));
+    return node;
+  };
+  const draw = () => {
+    body.textContent = "";
+    const shown = items.filter((item) => filter === "all" || item.src === filter);
+    shown.slice(0, open ? shown.length : 15).forEach((item) => body.appendChild(row(item)));
+    if (!open && shown.length > 15) {
+      const more = dashboardEl("button", "button secondary money-more", "Показать все");
+      more.type = "button";
+      more.onclick = () => { open = true; draw(); };
+      body.appendChild(more);
+    }
+    chips.querySelectorAll("button").forEach((button) => { const on = button.dataset.src === filter; button.classList.toggle("is-active", on); button.setAttribute("aria-pressed", String(on)); });
+  };
+  if (sources.length > 1) {
+    [["all", "Все"], ...sources.map((src) => [src, moneySourceLabels[src]])].forEach(([src, label]) => {
+      const count = src === "all" ? items.length : items.filter((item) => item.src === src).length;
+      const button = dashboardEl("button", "money-filter");
+      button.type = "button"; button.dataset.src = src;
+      button.append(dashboardEl("span", "", label), dashboardEl("b", "", String(count)));
+      button.onclick = () => { filter = src; open = false; draw(); };
+      chips.appendChild(button);
+    });
+    list.appendChild(chips);
   }
-  host.appendChild(list);
+  list.appendChild(body);
+  draw();
+  return list;
 }
 // Сверка: квитанция с тем же телефоном, что у платежа в CRM, — возможно, это одни и те же деньги.
 function moneyReconcile(suspects, onChange) {

@@ -1204,3 +1204,23 @@ h1,h2,h3{color:var(--navy)}
 .call-result.is-hired::before{background:#2f9e63}
 .call-result.is-not-fit::before,.call-result.is-refused::before,.call-result.is-wrong-number::before,.call-result.is-no-show::before{background:#d96e68}
 #leadDialog .dialog-actions{flex-wrap:wrap}
+
+/* ---------- superayiq-3: все платежи месяца — кто внёс, что поступило и откуда (2026-11-30) ---------- */
+.money-list-head h3{margin:0}
+.money-list-head .subtle{margin:4px 0 10px;font-size:12px}
+.money-filters{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.money-filter{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px;border:1px solid #dfe5f1;border-radius:999px;background:#fff;color:#3c4660;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.money-filter b{padding:1px 7px;border-radius:999px;background:#eef2ff;color:#2f4aa3;font-size:11px}
+.money-filter.is-active{border-color:var(--navy);background:var(--navy);color:#fff}
+.money-filter.is-active b{background:rgba(255,255,255,.18);color:#fff}
+.money-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start;padding:10px 4px;border-top:1px solid #edf1f7}
+.money-rows>.money-row:first-child{border-top:0}
+.money-row-main{display:grid;gap:2px;min-width:0}
+.money-row-who{font-size:14px}
+.money-row-main small{font-size:12px;color:#59627a;overflow-wrap:anywhere}
+.money-row-label{color:#8791a8;font-weight:600}
+.money-row-label::after{content:":"}
+.money-src{font-weight:700}
+.money-src.is-crm{color:var(--blue)}.money-src.is-bot{color:#7a4ad9}.money-src.is-payme{color:#0b8aa6}.money-src.is-receipt{color:#a35a00}
+.money-row>b{font-size:14px;white-space:nowrap}
+.money-row.is-refund .money-row-who{color:#a63834}

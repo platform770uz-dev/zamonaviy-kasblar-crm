@@ -27,6 +27,10 @@ export const uzPhrases = {
   "Пустое поле — не задано. 10% операторам и 20% учителям CRM считает сама.": "Bo‘sh maydon — belgilanmagan. Operatorlarning 10% va ustozlarning 20% ini CRM o‘zi hisoblaydi.",
   "Сохранено": "Saqlandi", "Нет прав на этот раздел.": "Bu bo‘limga ruxsatingiz yo‘q.",
   "янв": "yan", "фев": "fev", "мар": "mar", "апр": "apr", "май": "may", "июн": "iyun", "июл": "iyul", "авг": "avg", "сен": "sen", "окт": "okt", "ноя": "noy", "дек": "dek",
+  "Все платежи месяца": "Oyning barcha to‘lovlari", "По дате оплаты, новые сверху. У платежа с квитанцией — дата квитанции.": "To‘lov sanasi bo‘yicha, yangilari tepada. Kvitansiyali to‘lovda — kvitansiya sanasi.",
+  "Откуда": "Qayerdan", "Внёс": "Kiritgan", "Общий вход по PIN": "Umumiy PIN orqali kirish",
+  "Первая оплата": "Birinchi to‘lov", "Из комментария оператора": "Operator izohidan",
+  "Оплаты в CRM по дням": "CRM’dagi to‘lovlar kunlar bo‘yicha",
   // Карточка ученика: способ и дата оплаты (2026-11-30)
   "Способ оплаты": "To‘lov usuli", "Дата оплаты": "To‘lov sanasi", "Выберите способ оплаты.": "To‘lov usulini tanlang.",
   "Дата оплаты не может быть в будущем.": "To‘lov sanasi kelajakda bo‘lishi mumkin emas.",
