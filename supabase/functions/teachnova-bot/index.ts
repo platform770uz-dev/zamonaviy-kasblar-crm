@@ -13,11 +13,14 @@ import Anthropic from "npm:@anthropic-ai/sdk@1.10.0";
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const HEAD = { "Content-Type": "application/json; charset=utf-8" };
 const json = (o: Record<string, unknown>, status = 200) => new Response(JSON.stringify(o), { status, headers: HEAD });
-const CRM_SITE = "https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/";
+// CRM — crm.superayiq.uz (с 2026-11-30), открывается в браузере: вход только через Google, а Google не пускает
+// вход во встроенном окне Telegram. Поэтому у CRM здесь кнопки-ссылки, а не Mini App.
+const CRM_SITE = "https://crm.superayiq.uz/";
 const KV_SITE = "https://platform770uz-dev.github.io/yba-kvitansiya/";
 const BTN_CRM = "📊 CRM";
 const BTN_KV = "🧾 Kvitansiya";
-const BTN_LOGIN = "🔑 CRM’ga kirish havolasi";
+const BTN_LOGIN = "🔑 CRM’ga kirish havolasi"; // старая кнопка: у кого клавиатура ещё прежняя, получает ссылку на CRM
+const crmButton = { inline_keyboard: [[{ text: "📊 CRM’ni ochish", url: CRM_SITE }]] };
 
 const hex = (bytes: ArrayBuffer | Uint8Array) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const sha256 = async (s: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
@@ -56,9 +59,8 @@ const BTN_OPS = "🎧 Operatorlar";
 
 const keyboardFor = (role: string) => ({
   keyboard: [
-    [{ text: BTN_CRM, web_app: { url: CRM_SITE } }, { text: BTN_KV, web_app: { url: KV_SITE } }],
-    role === "owner" ? [{ text: BTN_LOGIN }, { text: BTN_ADMINS }] : [{ text: BTN_LOGIN }],
-    ...(role === "owner" ? [[{ text: BTN_OPS }]] : []),
+    [{ text: BTN_CRM }, { text: BTN_KV, web_app: { url: KV_SITE } }],
+    ...(role === "owner" ? [[{ text: BTN_ADMINS }, { text: BTN_OPS }]] : []),
   ],
   resize_keyboard: true,
   is_persistent: true,
@@ -275,16 +277,10 @@ async function onCallback(cb: any) {
   else await tg("sendMessage", { chat_id: target, text: "Ruxsatingiz olib tashlandi.", reply_markup: { remove_keyboard: true } });
 }
 
-// Bir martalik (5 daqiqa) CRM kirish havolasi — tg-bot bilan bir xil crm_browser_login_tokens jadvali.
-async function sendLoginLink(chatId: number) {
-  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const saved = await sb.from("crm_browser_login_tokens").insert({
-    token_hash: await sha256(token), chat_id: chatId, expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-  });
-  if (saved.error) return send(chatId, "Havolani hozir yaratib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.");
-  return send(chatId, "CRM’ga kirish uchun tugmani bosing. Havola 5 daqiqada tugaydi va bir marta ishlaydi.", {
-    inline_keyboard: [[{ text: "📊 CRM’ni ochish", web_app: { url: CRM_SITE + "#crm-login=" + token } }]],
-  });
+// CRM brauzerda ochiladi, kirish — faqat Google orqali (rahbar qarori 2026-11-30). Bir martalik havola
+// (crm-browser-login) yangi manzilda ishlamaydi, shuning uchun oddiy havola yuboriladi.
+async function sendCrmLink(chatId: number) {
+  return send(chatId, "CRM brauzerda ochiladi: crm.superayiq.uz\nKirish — Google akkaunt orqali.", crmButton);
 }
 
 async function onMessage(m: any) {
@@ -299,7 +295,7 @@ async function onMessage(m: any) {
     return;
   }
   const text = typeof m.text === "string" ? m.text.trim() : "";
-  if (text === BTN_LOGIN || /^\/login(?:@\S+)?$/i.test(text)) return void await sendLoginLink(id);
+  if (text === BTN_CRM || text === BTN_LOGIN || /^\/(?:crm|login)(?:@\S+)?$/i.test(text)) return void await sendCrmLink(id);
   if (person!.rol === "owner" && (text === BTN_ADMINS || /^\/adminlar(?:@\S+)?$/i.test(text))) return void await listAdmins(id);
   if (person!.rol === "owner" && (text === BTN_OPS || /^\/operatorlar(?:@\S+)?$/i.test(text))) {
     if (!await toSkript("owner_list", { chat_id: id })) await send(id, "Operatorlar ro‘yxatini hozir ochib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.");
@@ -316,8 +312,8 @@ async function setup() {
   if (!me.ok) return json({ ok: false, qadam: "getMe", xato: me.description }, 400);
   const hook = `${Deno.env.get("SUPABASE_URL")}/functions/v1/teachnova-bot`;
   const wh = await tg("setWebhook", { url: hook, secret_token: await webhookSecret(token), allowed_updates: ["message", "callback_query"], drop_pending_updates: true });
-  const cmd = await tg("setMyCommands", { commands: [{ command: "start", description: "Boshqaruv paneli" }, { command: "login", description: "CRM’ga kirish havolasi" }, { command: "adminlar", description: "Adminlar (rahbar uchun)" }, { command: "operatorlar", description: "Skript operatorlari (rahbar uchun)" }] });
-  const mb = await tg("setChatMenuButton", { menu_button: { type: "web_app", text: "CRM", web_app: { url: CRM_SITE } } });
+  const cmd = await tg("setMyCommands", { commands: [{ command: "start", description: "Boshqaruv paneli" }, { command: "crm", description: "CRM’ni ochish (brauzerda)" }, { command: "adminlar", description: "Adminlar (rahbar uchun)" }, { command: "operatorlar", description: "Skript operatorlari (rahbar uchun)" }] });
+  const mb = await tg("setChatMenuButton", { menu_button: { type: "commands" } });
   const desc = await tg("setMyDescription", { description: "Teachnova boshqaruv boti: rahbar va administratorlar uchun CRM va kvitansiyalar bir joyda.\n\nBoshlash uchun /start bosing." });
   const sdesc = await tg("setMyShortDescription", { short_description: "Teachnova: CRM va kvitansiyalar (rahbar va adminlar uchun)" });
   await tg("setMyName", { name: "Teachnova" });
@@ -383,7 +379,7 @@ async function remind(onlyChatId?: number) {
     }
     let ok = false;
     for (const chatId of recipients) {
-      const res = await send(chatId, text, { inline_keyboard: [[{ text: "📊 CRM’ni ochish", web_app: { url: CRM_SITE } }]] });
+      const res = await send(chatId, text, crmButton);
       if (res.ok) ok = true;
     }
     if (ok) {
@@ -667,7 +663,7 @@ async function callResult(recordId: string, silent = false) {
   const text = `📞 Qo‘ng‘iroq natijasi\n👤 ${String(values["Имя"] || "Ismsiz")} · ${String(values["Телефон"] || "—")}\n📌 Holat: ${STATUS_LABELS[status] ?? "belgilanmagan"}${archived ? `\n📦 Arxivga o‘tkazildi: ${archived}` : ""}${editor ? `\n👷 Operator: ${editor}` : ""}\n\n📝 Operator izohi:\n${note.slice(0, 1500)}${ai ? `\n\n🤖 AI maslahat:\n${ai}` : ""}`;
   let sent = 0;
   for (const person of recipients) {
-    const res = await send(Number(person.chat_id), text, { inline_keyboard: [[{ text: "📊 CRM’ni ochish", web_app: { url: CRM_SITE } }]] });
+    const res = await send(Number(person.chat_id), text, crmButton);
     if (res.ok) sent++;
   }
   return { ok: true, sent, ai: Boolean(ai) };
