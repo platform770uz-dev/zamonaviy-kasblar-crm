@@ -7,14 +7,15 @@ const PUBLIC_KEY = Deno.env.get("SUPABASE_ANON_KEY") ?? (() => {
   catch { return ""; }
 })();
 const BOT_TOKEN = Deno.env.get("YBA_PUBLIC_BOT_TOKEN") ?? "";
-const ALLOWED_ORIGIN = "https://platform770uz-dev.github.io";
+const ALLOWED_ORIGINS = ["https://crm.superayiq.uz", "https://platform770uz-dev.github.io"];
+const allowed = (origin: string | null) => !!origin && ALLOWED_ORIGINS.includes(origin);
 const AMOUNT_SUM = 99_000;
 const jsonHeaders = { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" };
 
 function response(body: unknown, status: number, origin: string | null) {
   const headers = new Headers(jsonHeaders);
-  if (origin === ALLOWED_ORIGIN) {
-    headers.set("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
+  if (allowed(origin)) {
+    headers.set("Access-Control-Allow-Origin", origin!);
     headers.set("Vary", "Origin");
     headers.set("Access-Control-Allow-Headers", "authorization, apikey, content-type, x-client-info");
     headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -66,11 +67,11 @@ async function telegramReceipt(payment: Record<string, any>) {
 Deno.serve(async (req) => {
   const origin = req.headers.get("Origin");
   if (req.method === "OPTIONS") {
-    if (origin !== ALLOWED_ORIGIN) return response({ error: "origin_not_allowed" }, 403, origin);
+    if (!allowed(origin)) return response({ error: "origin_not_allowed" }, 403, origin);
     return response({ ok: true }, 200, origin);
   }
   if (req.method !== "POST") return response({ error: "method_not_allowed" }, 405, origin);
-  if (origin !== ALLOWED_ORIGIN) return response({ error: "origin_not_allowed" }, 403, origin);
+  if (!allowed(origin)) return response({ error: "origin_not_allowed" }, 403, origin);
   if (!SUPABASE_URL || !SERVICE_KEY || !PUBLIC_KEY || !BOT_TOKEN) {
     return response({ error: "payment_service_not_configured" }, 503, origin);
   }
