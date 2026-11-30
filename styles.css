@@ -1111,3 +1111,96 @@ h1,h2,h3{color:var(--navy)}
  .login-side{place-items:start center;padding:20px 16px 32px}
 }
 
+
+/* ---------- superayiq-2: поступления на дашборде, способ оплаты, звонки в «Вакансиях» (2026-11-30) ---------- */
+.money-card{margin:0 0 16px;padding:18px}
+.money-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px}
+.money-head h2{margin:0;font-size:18px;color:var(--navy)}
+.money-title .subtle{margin:4px 0 0;font-size:12px}
+.money-month{display:flex;align-items:center;gap:6px}
+.money-month b{min-width:132px;text-align:center;font-size:15px;color:var(--navy)}
+.money-month .icon-button:disabled{opacity:.35;cursor:default}
+.money-main{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:14px;margin:0 0 14px}
+.money-total{display:grid;align-content:start;gap:4px}
+.money-total>span{font-size:12px;font-weight:700;color:#6b7690}
+.money-total>b{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;color:var(--navy);line-height:1.1}
+.money-diff{font-size:13px;color:#59627a}
+.money-diff.is-up b{color:#1b6b43}.money-diff.is-down b{color:#a63834}
+.money-refunds{font-size:12px;color:#a63834}
+.money-plan{padding:14px;border:1px solid #e1e7f1;border-radius:14px;background:#f7f9fe;min-width:0}
+.money-plan-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:#59627a}
+.money-plan-head b{color:var(--navy)}
+.money-edit{min-height:36px;padding:0 12px;font-size:13px}
+.money-plan-bar{height:12px;margin:12px 0 6px;border-radius:999px;background:#e3e9f6;overflow:hidden}
+.money-plan-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,var(--blue),var(--orange))}
+.money-plan-foot,.money-forecast{display:block;font-size:12px;color:#59627a}
+.money-forecast{margin-top:6px}
+.money-tiles{grid-template-columns:repeat(4,minmax(0,1fr));margin:0 0 14px}
+.money-tiles .dash-tile-value{font-size:clamp(18px,1.9vw,24px);white-space:nowrap}
+@media(max-width:900px){.money-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Одна колонка формы окна сжимается по ширине экрана: длинное поле или строка больше не раздвигают окно на телефоне. */
+.callback-form,.callback-calendar{grid-template-columns:minmax(0,1fr)}
+.dash-tile.is-clickable{cursor:pointer}
+.dash-tile.is-clickable:hover,.dash-tile.is-clickable:focus-visible{border-color:var(--blue);outline:none}
+.money-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin:0 0 14px}
+.money-breakdown,.money-months,.money-list{padding:14px;border:1px solid #e1e7f1;border-radius:14px;background:#fff;min-width:0}
+.money-breakdown h3,.money-months h3,.money-list h3,.money-reconcile h3{margin:0 0 10px;font-size:13px;color:var(--navy)}
+.money-list h3 small,.money-reconcile h3 small{display:inline-block;min-width:22px;padding:1px 7px;border-radius:999px;background:#eef2ff;color:#2f4aa3;font-size:11px;text-align:center}
+.money-bar-row{display:grid;grid-template-columns:112px minmax(0,1fr) auto 34px;gap:8px;align-items:center;margin:0 0 8px;font-size:12.5px}
+.money-bar-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#3c4660}
+.money-bar-row b{white-space:nowrap}
+.money-bar-row small{color:#8791a8;text-align:right}
+.dash-bar i.is-money{background:var(--blue)}
+.money-months{margin:0 0 14px}
+.money-columns{height:150px}
+.money-columns .dash-column{padding:0;border:0;background:transparent;font:inherit;cursor:pointer}
+.money-columns .dash-column i{background:#bccbf3}
+.money-columns .dash-column.is-current i{background:var(--blue)}
+.money-columns .dash-column.is-current small{color:var(--navy);font-weight:800}
+.money-columns .dash-column em{font-style:normal;font-size:10px;color:#59627a;white-space:nowrap}
+.money-reconcile{margin:0 0 14px;padding:14px;border:1px solid #f1d7a8;border-radius:14px;background:#fff8ec}
+.money-reconcile>.subtle{margin:0 0 6px;font-size:12px;line-height:1.45}
+.money-suspect{padding:10px 0;border-top:1px dashed #efd2a0;font-size:13px}
+.money-suspect-top{margin:0 0 6px;color:#3c4660}
+.money-candidate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 0 5px 12px;border-left:3px solid #f3c98a;font-size:12.5px;color:#59627a}
+.money-candidate .button{min-height:34px;padding:0 10px;font-size:12px;flex:0 0 auto}
+.money-different{margin:6px 0 0;padding:4px 0;border:0;background:none;color:#a35a00;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.money-row.is-refund .dash-row-main b{color:#a63834}
+.money-receipt-no{color:#59627a}
+.money-more{width:100%;margin-top:8px}
+.money-dialog .callback-form{gap:12px}
+@media(max-width:760px){.money-main{grid-template-columns:1fr}}
+@media(max-width:520px){
+  .money-card{padding:14px}
+  .money-month b{min-width:110px;font-size:14px}
+  .money-bar-row{grid-template-columns:96px minmax(0,1fr) auto 30px;gap:6px;font-size:12px}
+  .money-candidate{flex-wrap:wrap}
+}
+/* Карточка ученика: способ и дата оплаты */
+.student-add-more{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+.student-add-more select,.student-add-more input{width:100%;height:44px;border:1px solid #d9dce0;border-radius:10px;padding:0 10px;font:inherit;font-size:14px;background:#fff;min-width:0}
+.student-add-more label{display:grid;gap:4px;font-size:12px;font-weight:650;color:#66718a}
+.student-add-more label input{height:40px}
+.student-payment-method{font-style:normal;font-weight:700;color:#2f4aa3}
+@media(max-width:520px){.student-add-more{grid-template-columns:1fr}}
+/* «Вакансии»: последний звонок на карточке и журнал в карточке кандидата */
+.hr-card-call{display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:3px 9px;border-radius:999px;background:#eef2ff;color:#2f4aa3;font-size:12px;font-weight:700}
+.hr-card-call i{font-style:normal}
+.hr-card-call span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hr-card-call b{font-weight:800;white-space:nowrap}
+.hr-card-call.is-no-answer{background:#f1f3f7;color:#59627a}
+.hr-card-call.is-interview{background:#fff3e0;color:#a35a00}
+.hr-card-call.is-hired{background:#e6f5ec;color:#1b6b43}
+.hr-card-call.is-not-fit,.hr-card-call.is-refused,.hr-card-call.is-wrong-number,.hr-card-call.is-no-show{background:#fdeceb;color:#a63834}
+.hr-calls{display:grid;gap:8px;margin:0 0 4px}
+.hr-call{display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;padding:8px 10px;border:1px solid #e5eaf3;border-radius:12px;background:#fff}
+.hr-call-when{font-size:12px;color:#8791a8}
+.hr-call-body{display:grid;gap:2px;min-width:0}
+.hr-call-body b{font-size:13px}
+.hr-call-body small{font-size:12px;color:#59627a;overflow-wrap:anywhere}
+.hr-call-body .hr-call-by{color:#8791a8}
+.hr-calls-empty{margin:0 0 6px;font-size:13px}
+.call-result.is-interview::before{background:#e9a955}
+.call-result.is-hired::before{background:#2f9e63}
+.call-result.is-not-fit::before,.call-result.is-refused::before,.call-result.is-wrong-number::before,.call-result.is-no-show::before{background:#d96e68}
+#leadDialog .dialog-actions{flex-wrap:wrap}

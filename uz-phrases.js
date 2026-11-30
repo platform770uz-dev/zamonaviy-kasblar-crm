@@ -2,6 +2,46 @@
 // Перевод применяется только к отображаемому тексту (текстовые узлы и атрибуты placeholder, aria-label, title);
 // данные в базе и логика кода не меняются.
 export const uzPhrases = {
+  // Поступления на дашборде (2026-11-30)
+  "Поступления": "Tushumlar", "CRM, бот, Payme и квитанции — без двойного счёта.": "CRM, bot, Payme va kvitansiyalar — ikki marta hisoblanmaydi.",
+  "Прошлый месяц": "O‘tgan oy", "Следующий месяц": "Keyingi oy", "Поступило за месяц": "Oy davomida tushgan",
+  "к прошлому месяцу": "o‘tgan oyga nisbatan", "В прошлом месяце поступлений не было": "O‘tgan oyda tushum bo‘lmagan",
+  "Возвраты": "Qaytarilgan pul", "План на месяц": "Oylik reja", "не задан": "belgilanmagan", "Задать план": "Reja qo‘yish",
+  "Выполнено": "Bajarildi", "осталось": "qoldi", "План выполнен": "Reja bajarildi", "Прогноз на конец месяца": "Oy oxiriga prognoz",
+  "Реклама": "Reklama", "Нажмите, чтобы ввести": "Kiritish uchun bosing", "Введено вручную": "Qo‘lda kiritilgan",
+  "Операторам 10%": "Operatorlarga 10%", "Учителям 20%": "Ustozlarga 20%", "Начислено за месяц": "Oy davomida hisoblangan",
+  "Чистая прибыль": "Sof foyda", "Поступления минус расходы": "Tushum minus xarajatlar",
+  "По направлениям": "Yo‘nalishlar bo‘yicha", "По способам оплаты": "To‘lov usullari bo‘yicha", "Откуда деньги": "Pul qayerdan",
+  "Поступлений нет.": "Tushum yo‘q.", "Обучение": "O‘qish", "Пробные уроки": "Sinov darslari",
+  "Наличные": "Naqd", "Карта": "Karta", "Перевод": "O‘tkazma", "Возврат": "Qaytarish",
+  "Оплаты в CRM": "CRM’dagi to‘lovlar", "Бот Super Intellekt Kids": "Super Intellekt Kids boti", "Квитанции": "Kvitansiyalar",
+  "По месяцам": "Oylar bo‘yicha", "Платежи месяца": "Oy to‘lovlari", "В этом месяце платежей нет.": "Bu oyda to‘lovlar yo‘q.",
+  "Показать все": "Hammasini ko‘rsatish", "Сверка квитанций": "Kvitansiyalarni solishtirish",
+  "Квитанция и платёж в CRM с одним телефоном. Если это одни и те же деньги — нажмите «Одна оплата», и сумма не посчитается дважды.": "Kvitansiya va CRM’dagi to‘lov bir xil telefon raqamida. Bu bitta pul bo‘lsa — «Bitta to‘lov» tugmasini bosing, summa ikki marta hisoblanmaydi.",
+  "Квитанция": "Kvitansiya", "Платёж в CRM": "CRM’dagi to‘lov", "уже с квитанцией": "kvitansiyasi bor", "Одна оплата": "Bitta to‘lov",
+  "Это разные деньги": "Bu boshqa-boshqa pul", "Связано: одна оплата": "Bog‘landi: bitta to‘lov", "Отмечено: разные деньги": "Belgilandi: boshqa-boshqa pul",
+  "Не удалось сохранить. Обновите страницу.": "Saqlab bo‘lmadi. Sahifani yangilang.",
+  "Не удалось загрузить поступления. Обновите страницу.": "Tushumlarni yuklab bo‘lmadi. Sahifani yangilang.",
+  "План и реклама": "Reja va reklama", "План выручки на месяц (so‘m)": "Oylik tushum rejasi (so‘m)",
+  "Расходы на рекламу за месяц (so‘m)": "Oylik reklama xarajati (so‘m)",
+  "Пустое поле — не задано. 10% операторам и 20% учителям CRM считает сама.": "Bo‘sh maydon — belgilanmagan. Operatorlarning 10% va ustozlarning 20% ini CRM o‘zi hisoblaydi.",
+  "Сохранено": "Saqlandi", "Нет прав на этот раздел.": "Bu bo‘limga ruxsatingiz yo‘q.",
+  "янв": "yan", "фев": "fev", "мар": "mar", "апр": "apr", "май": "may", "июн": "iyun", "июл": "iyul", "авг": "avg", "сен": "sen", "окт": "okt", "ноя": "noy", "дек": "dek",
+  // Карточка ученика: способ и дата оплаты (2026-11-30)
+  "Способ оплаты": "To‘lov usuli", "Дата оплаты": "To‘lov sanasi", "Выберите способ оплаты.": "To‘lov usulini tanlang.",
+  "Дата оплаты не может быть в будущем.": "To‘lov sanasi kelajakda bo‘lishi mumkin emas.",
+  // «Вакансии»: запись звонка (2026-11-30)
+  "Пригласили на собеседование": "Suhbatga taklif qilindi", "Не пришёл на собеседование": "Suhbatga kelmadi",
+  "Принят на работу": "Ishga qabul qilindi", "Не подходит": "To‘g‘ri kelmaydi",
+  "Нет опыта": "Tajriba yo‘q", "Не подходит график": "Jadval to‘g‘ri kelmaydi", "Далеко живёт": "Uzoqda yashaydi",
+  "Не прошёл собеседование": "Suhbatdan o‘tmadi", "Зарплата": "Maosh", "Нашёл другую работу": "Boshqa ish topdi",
+ "Дата и время собеседования": "Suhbat sanasi va vaqti",
+  "Когда выходит на работу (необязательно)": "Ishga qachon chiqadi (ixtiyoriy)", "Почему не подходит": "Nega to‘g‘ri kelmaydi",
+  "Почему отказался": "Nega rad etdi", "Новая полка": "Yangi javon", "Завтра 15:00": "Ertaga 15:00",
+  "Укажите дату и время собеседования.": "Suhbat sanasi va vaqtini kiriting.", "Время должно быть в будущем.": "Vaqt kelajakda bo‘lishi kerak.",
+ "Не удалось сохранить звонок. Проверьте права доступа.": "Qo‘ng‘iroqni saqlab bo‘lmadi. Ruxsatlarni tekshiring.",
+ "Звонок записан, но этап не сохранился — поменяйте его вручную": "Qo‘ng‘iroq yozildi, lekin bosqich saqlanmadi — uni qo‘lda o‘zgartiring",
+  "Звонки": "Qo‘ng‘iroqlar", "Звонков ещё не было.": "Hali qo‘ng‘iroq bo‘lmagan.",
   // SUPER AYIQ (2026-11-30)
   "Кабинет команды SUPER AYIQ": "SUPER AYIQ jamoasi kabineti", "Войти через Google": "Google orqali kirish",
   "Доступ": "Kirish huquqlari", "Этот раздел вам не открыт": "Bu bo‘lim siz uchun ochilmagan",
@@ -338,6 +378,11 @@ export const uzPhrases = {
 };
 
 export const uzPatterns = [
+  [/^Январь (\d{4})$/, "Yanvar $1"], [/^Февраль (\d{4})$/, "Fevral $1"], [/^Март (\d{4})$/, "Mart $1"], [/^Апрель (\d{4})$/, "Aprel $1"],
+  [/^Май (\d{4})$/, "May $1"], [/^Июнь (\d{4})$/, "Iyun $1"], [/^Июль (\d{4})$/, "Iyul $1"], [/^Август (\d{4})$/, "Avgust $1"],
+  [/^Сентябрь (\d{4})$/, "Sentabr $1"], [/^Октябрь (\d{4})$/, "Oktabr $1"], [/^Ноябрь (\d{4})$/, "Noyabr $1"], [/^Декабрь (\d{4})$/, "Dekabr $1"],
+  [/^([\d,]+) млн$/, "$1 mln"],
+  [/^Попытка (\d+)\. CRM поставила время следующего звонка — его можно изменить или стереть\.$/, "$1-urinish. CRM keyingi qo‘ng‘iroq vaqtini qo‘ydi — uni o‘zgartirish yoki o‘chirish mumkin."],
   [/^Заходил: (.+)$/, "Kirgan: $1"],
   [/^Запрос: (.+)$/, "So‘rov: $1"],
   [/^Вход через Google не завершён: (.+)$/, "Google orqali kirish yakunlanmadi: $1"],

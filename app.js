@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-34";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-35";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -457,7 +457,7 @@ function hrCandidateCard(c, withStage = true) {
   const chips = c.rows.slice(0, 5).map(hrChip).join("") + (c.rows.length > 5 ? '<span class="hr-chip more">+' + (c.rows.length - 5) + "</span>" : "");
   const phone = c.phone ? escapeHtml(c.phone) : "<span>Телефон не указан</span>";
   const note = c.note.trim() ? '<span class="hr-card-note"><i aria-hidden="true">✎</i><span>Есть заметка</span></span>' : "";
-  const verdict = hrVerdictBadge(c.verdict);
+  const verdict = hrVerdictBadge(c.verdict) + hrCallBadge(c);
   return '<button type="button" class="lead-card hr-card lead-open" data-uid="' + escapeHtml(c.uid) + '"><span class="lead-card-top"><span class="mini-avatar">' +
     escapeHtml(initials(c.name)) + '</span><span class="lead-card-info"><span class="lead-card-name">' +
     (c.name ? escapeHtml(c.name) : "<span>Без имени</span>") + '</span><span class="lead-card-secondary hr-card-meta"><span>' + phone +
@@ -670,10 +670,12 @@ async function loadCoreSections() {
   if (canPage("hr")) {
     // Кандидаты из обоих источников: вкладка «Вакансии Facebook» (прямой вебхук Meta) и meta_admin_leads (Make, сайт).
     const vacancyTab = state.tabs.find(isVacancyTab);
-    const [leads, records] = await Promise.all([
+    const [leads, records, calls] = await Promise.all([
       db.from("meta_admin_leads").select("meta_lead_id,meta_form_id,full_name,phone,kirgili_answer,study_answer,availability,meta_answers,meta_created_at,received_at,pipeline_status,crm_note").order("received_at", { ascending: false }).limit(300),
-      vacancyTab ? db.from("custom_records").select("id,values,created_at").eq("tab_id", vacancyTab.id).order("created_at", { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null })
+      vacancyTab ? db.from("custom_records").select("id,values,created_at").eq("tab_id", vacancyTab.id).order("created_at", { ascending: false }).limit(1000) : Promise.resolve({ data: [], error: null }),
+      db.from("hr_calls").select(hrCallColumns).order("created_at", { ascending: false }).limit(3000)
     ]);
+    state.hrCalls = hrCallsByCandidate(calls.error ? [] : calls.data || []);
     state.leadAccess = !leads.error || !records.error;
     state.leadsLoaded = true;
     state.leads = leads.data || [];
@@ -712,6 +714,7 @@ function openLead(c) {
   const showForm = c.formName && c.formName !== c.folderTitle && !/^Новая вакансия \d+$/.test(c.formName);
   $("leadDialogInfo").innerHTML = '<div class="hr-dialog-summary">' + hrVerdictBadge(c.verdict) + '<span class="hr-dialog-date"><span>Заявка</span> ' +
     escapeHtml(dateText(c.date)) + "</span></div>" + detailRow("Телефон", c.phone) + (showForm ? detailRow("Форма в Ads Manager", c.formName) : "") +
+    '<h3 class="hr-dialog-section">Звонки</h3>' + hrCallHistory(c) +
     '<h3 class="hr-dialog-section">Ответы анкеты</h3><div class="hr-answers">' + (answers || '<p class="subtle">Ответов нет</p>') + "</div>";
   $("leadStatus").value = c.stage;
   $("leadNote").value = c.note;
@@ -727,7 +730,7 @@ function openLead(c) {
     telegram.classList.remove("hidden");
   } else telegram.classList.add("hidden");
   showMessage("leadDialogMessage", "", "");
-  $("leadDialog").showModal();
+  if (!$("leadDialog").open) $("leadDialog").showModal(); // после записи звонка карточка перерисовывается открытой
 }
 // Этап и заметка пишутся туда, откуда пришёл кандидат: meta_admin_leads или запись вкладки «Вакансии Facebook»
 // (этап — в «Holat» по-узбекски, заметка — в «Заметка»).
@@ -762,6 +765,170 @@ $("saveLead").onclick = async () => {
   button.disabled = false;
   button.textContent = "Сохранить";
 };
+// ---------- «Вакансии»: запись звонка кандидату (решение владельца 2026-11-30) ----------
+// Как «Записать звонок» у лидов: результат, нужные по нему поля и заметка. Звонок пишется в hr_calls (журнал), этап
+// кандидата — туда же, где он хранится и раньше: meta_admin_leads или запись вкладки «Вакансии Facebook».
+const hrCallColumns = "id,candidate,result,stage,next_at,reasons,note,created_by_name,created_at";
+const hrCallResults = {
+  no_answer: { label: "Не ответил" },
+  callback: { label: "Перезвонить", stage: "contacted" },
+  interview: { label: "Пригласили на собеседование", stage: "interview" },
+  no_show: { label: "Не пришёл на собеседование", stage: "contacted" },
+  hired: { label: "Принят на работу", stage: "hired" },
+  not_fit: { label: "Не подходит", stage: "rejected" },
+  refused: { label: "Отказался", stage: "rejected" },
+  wrong_number: { label: "Неверный номер", stage: "rejected" },
+};
+const hrNotFitReasons = ["Нет опыта", "Не подходит график", "Далеко живёт", "Не прошёл собеседование", "Другое"];
+const hrRefusalReasons = ["Зарплата", "График", "Далеко", "Нашёл другую работу", "Не интересно", "Другое"];
+function hrCallsByCandidate(rows) {
+  const map = new Map();
+  for (const row of rows) { if (!map.has(row.candidate)) map.set(row.candidate, []); map.get(row.candidate).push(row); }
+  return map;
+}
+function hrCallsOf(c) { return state.hrCalls instanceof Map ? state.hrCalls.get(c.uid) || [] : []; }
+// На карточке — последний звонок и время следующего шага (перезвон, собеседование, выход на работу).
+function hrCallBadge(c) {
+  const last = hrCallsOf(c)[0];
+  if (!last) return "";
+  const when = last.next_at ? '<b>' + escapeHtml(callbackTimeText(last.next_at)) + "</b>" : "";
+  return '<span class="hr-card-call is-' + escapeHtml(last.result.replace("_", "-")) + '"><i aria-hidden="true">☎</i><span>' + escapeHtml(hrCallResults[last.result]?.label || last.result) + "</span>" + when + "</span>";
+}
+function hrCallHistory(c) {
+  const calls = hrCallsOf(c);
+  if (!calls.length) return '<p class="subtle hr-calls-empty">Звонков ещё не было.</p>';
+  return '<div class="hr-calls">' + calls.slice(0, 20).map((call) => {
+    const details = [(call.reasons || []).join(", "), call.note].filter(Boolean);
+    return '<div class="hr-call"><span class="hr-call-when">' + escapeHtml(callbackTimeText(call.created_at)) + '</span><span class="hr-call-body"><b class="is-' + escapeHtml(call.result.replace("_", "-")) + '"><span>' +
+      escapeHtml(hrCallResults[call.result]?.label || call.result) + "</span>" + (call.next_at ? " · " + escapeHtml(callbackTimeText(call.next_at)) : "") + "</b>" +
+      details.map((text) => "<small>" + escapeHtml(text) + "</small>").join("") + (call.created_by_name ? '<small class="hr-call-by">' + escapeHtml(call.created_by_name) + "</small>" : "") + "</span></div>";
+  }).join("") + "</div>";
+}
+// Этап — в источник кандидата. Заметку не трогаем: у звонка своя заметка в журнале.
+async function hrSaveStage(c, stage) {
+  if (c.stage === stage) return true;
+  if (c.source === "meta") {
+    const update = await db.from("meta_admin_leads").update({ pipeline_status: stage })
+      .eq("meta_lead_id", c.raw.meta_lead_id).select("meta_lead_id,pipeline_status,crm_note").maybeSingle();
+    if (update.error || !update.data) return false;
+    Object.assign(c.raw, update.data);
+  } else {
+    const values = { ...(c.raw.values || {}), Holat: hrHolat[stage] };
+    const update = await db.from("custom_records").update({ values, updated_at: new Date().toISOString() })
+      .eq("id", c.raw.id).select("id,values").maybeSingle();
+    if (update.error || !update.data) return false;
+    c.raw.values = update.data.values;
+  }
+  c.stage = stage; c.search = null;
+  return true;
+}
+function openHrCallDialog(c) {
+  if (!c) return;
+  const shell = leadDialogShell("hrCallDialog", "Записать звонок", { "Имя": c.name, "Телефон": c.phone }, "Сохранить");
+  const { body, save, say, finish, setBusy, section } = shell;
+  const calls = hrCallsOf(c);
+  let misses = 0;
+  for (const call of calls) { if (call.result !== "no_answer") break; misses++; }
+  const attempt = misses + 1;
+  const pick = { result: "", when: "", reasons: [], note: "" };
+  const toIso = (value) => (value ? new Date(value + ":00+05:00").toISOString() : "");
+  const dateField = (value) => { const node = document.createElement("input"); node.type = "datetime-local"; node.className = "script-input"; node.value = value; node.min = tashkentInputValue(new Date()); return node; };
+  const whenBlock = (parent, title, presets) => {
+    const field = dateField(pick.when);
+    field.addEventListener("input", () => { pick.when = field.value; say(""); });
+    const label = dashboardEl("label", "callback-calendar"); label.append(dashboardEl("span", "", title), field);
+    parent.appendChild(label);
+    if (!presets) return;
+    const row = dashboardEl("div", "callback-presets");
+    [["Через 3 часа", () => new Date(Date.now() + 3 * 3600000)], ["Завтра 10:00", () => tashkentDayAt(1, 10)], ["Завтра 15:00", () => tashkentDayAt(1, 15)], ["Послезавтра 10:00", () => tashkentDayAt(2, 10)]].forEach(([text, make]) => {
+      const button = dashboardEl("button", "", text); button.type = "button";
+      button.onclick = () => { pick.when = tashkentInputValue(make()); field.value = pick.when; say(""); };
+      row.appendChild(button);
+    });
+    parent.appendChild(row);
+  };
+  const resultButton = (code) => {
+    const button = dashboardEl("button", "call-result is-" + code.replace("_", "-"), hrCallResults[code].label);
+    button.type = "button";
+    button.onclick = () => {
+      Object.assign(pick, { result: code, when: "", reasons: [] });
+      if (code === "no_answer") pick.when = tashkentInputValue(autoCallbackTime(attempt === 1 ? "soon" : "tomorrow"));
+      render();
+    };
+    return button;
+  };
+  function render() {
+    body.textContent = "";
+    say("");
+    save.classList.toggle("hidden", !pick.result);
+    if (!pick.result) {
+      if (c.stage === "interview") {
+        const visit = section("Собеседование");
+        const grid = dashboardEl("div", "call-results");
+        ["hired", "not_fit", "no_show"].forEach((code) => grid.appendChild(resultButton(code)));
+        visit.appendChild(grid);
+      }
+      const main = section("Чем закончился звонок?");
+      const grid = dashboardEl("div", "call-results");
+      // У кандидата на собеседовании «Принят» и «Не подходит» уже стоят выше — здесь их не повторяем.
+      (c.stage === "interview" ? ["no_answer", "callback", "interview", "refused", "wrong_number"] : ["no_answer", "callback", "interview", "hired", "not_fit", "refused", "wrong_number"])
+        .forEach((code) => grid.appendChild(resultButton(code)));
+      main.appendChild(grid);
+      return;
+    }
+    const chosen = dashboardEl("div", "call-chosen");
+    const change = dashboardEl("button", "call-change", "Изменить"); change.type = "button";
+    change.onclick = () => { Object.assign(pick, { result: "", when: "", reasons: [] }); render(); };
+    chosen.append(dashboardEl("span", "", "Результат"), dashboardEl("b", "", hrCallResults[pick.result].label), change);
+    body.appendChild(chosen);
+    const box = section("");
+    if (pick.result === "no_answer") {
+      box.appendChild(dashboardEl("p", "call-info", "Попытка " + attempt + ". CRM поставила время следующего звонка — его можно изменить или стереть."));
+      whenBlock(box, "Когда перезвонить", true);
+    } else if (pick.result === "callback" || pick.result === "no_show") whenBlock(box, "Когда перезвонить", true);
+    else if (pick.result === "interview") whenBlock(box, "Дата и время собеседования", false);
+    else if (pick.result === "hired") whenBlock(box, "Когда выходит на работу (необязательно)", false);
+    else if (pick.result === "not_fit" || pick.result === "refused") {
+      box.appendChild(dashboardEl("h3", "", pick.result === "not_fit" ? "Почему не подходит" : "Почему отказался"));
+      box.appendChild(choiceChips(pick.result === "not_fit" ? hrNotFitReasons : hrRefusalReasons, { multi: true, value: pick.reasons, onChange: (value) => { pick.reasons = value; say(""); } }).el);
+    }
+    const stage = hrCallResults[pick.result].stage;
+    if (stage && stage !== c.stage) {
+      const move = dashboardEl("p", "call-info");
+      move.append(dashboardEl("span", "", "Новая полка"), ": ", dashboardEl("b", "", hrShelfTitles[stage]));
+      box.appendChild(move);
+    }
+    const note = document.createElement("textarea");
+    note.className = "script-input script-textarea"; note.rows = 2; note.maxLength = 600; note.value = pick.note; note.placeholder = "Заметка (необязательно)";
+    note.addEventListener("input", () => { pick.note = note.value.trim(); });
+    section("").appendChild(note);
+  }
+  save.onclick = async () => {
+    if (!pick.result) return;
+    const needsWhen = pick.result === "callback" || pick.result === "no_show" || pick.result === "interview";
+    const next = toIso(pick.when);
+    if (needsWhen && !next) { say(pick.result === "interview" ? "Укажите дату и время собеседования." : "Укажите, когда перезвонить."); return; }
+    if (next && pick.result !== "hired" && Date.parse(next) < Date.now() + 30000) { say("Время должно быть в будущем."); return; }
+    if ((pick.result === "not_fit" || pick.result === "refused") && !pick.reasons.length) { say("Выберите причину."); return; }
+    const stage = hrCallResults[pick.result].stage || c.stage;
+    setBusy(true);
+    const inserted = await db.from("hr_calls").insert({
+      candidate: c.uid, result: pick.result, stage, next_at: next || null, reasons: pick.reasons.slice(), note: pick.note || null,
+      created_by_name: String(excelLeadEditedBy()).slice(0, 120),
+    }).select(hrCallColumns).single();
+    if (inserted.error || !inserted.data) { setBusy(false); say("Не удалось сохранить звонок. Проверьте права доступа."); return; }
+    if (!(state.hrCalls instanceof Map)) state.hrCalls = new Map();
+    state.hrCalls.set(c.uid, [inserted.data, ...hrCallsOf(c)]);
+    const staged = await hrSaveStage(c, stage);
+    finish();
+    renderHome(); renderLeads();
+    if ($("leadDialog").open && state.selectedLead === c) openLead(c);
+    toast(staged ? "Звонок записан" : "Звонок записан, но этап не сохранился — поменяйте его вручную");
+  };
+  render();
+  shell.dialog.showModal();
+}
+$("leadCallResult").onclick = () => openHrCallDialog(state.selectedLead);
 function openOrder(order) {
   if (!order) return;
   state.selectedOrder = order;
@@ -1494,6 +1661,8 @@ async function openStudentCard(tab, record, onChange) {
     + '<label class="callback-calendar"><span>Цена курса (so‘m)</span><span class="student-inline"><input type="text" inputmode="numeric" id="studentCardPrice" autocomplete="off"><button type="button" class="button secondary" id="studentSavePrice">Сохранить цену</button></span></label>'
     + '<h3 class="student-subtitle">Добавить платёж</h3>'
     + '<div class="student-add"><input type="text" inputmode="numeric" id="studentAmount" placeholder="Summa (so‘m)" autocomplete="off"><input type="text" id="studentNote" maxlength="200" placeholder="Izoh" autocomplete="off"><button type="button" class="button primary" id="studentAdd">Добавить</button></div>'
+    + '<div class="student-add-more"><select id="studentMethod" aria-label="Способ оплаты"><option value="">Способ оплаты</option><option value="cash">Наличные</option><option value="card">Карта</option><option value="click">Click</option><option value="payme">Payme</option><option value="transfer">Перевод</option></select>'
+    + '<label><span>Дата оплаты</span><input type="date" id="studentDate"></label></div>'
     + '<div class="callback-message hidden" id="studentCardMessage" role="status"></div>'
     + '<h3 class="student-subtitle">История платежей</h3><div id="studentPayments" class="student-payments"></div>'
     + '<div class="callback-actions"><button type="button" class="button secondary" id="studentCardClose">Закрыть</button></div></form>';
@@ -1520,7 +1689,12 @@ async function openStudentCard(tab, record, onChange) {
       row.className = "student-payment" + (payment.cancelled_at ? " is-cancelled" : "");
       const when = document.createElement("span"); when.textContent = callbackTimeText(payment.paid_at) || "";
       const amount = document.createElement("b"); amount.textContent = moneyText(payment.amount);
-      const note = document.createElement("em"); note.textContent = payment.cancelled_at ? "Отменён" : payment.note || "";
+      const note = document.createElement("em");
+      if (payment.cancelled_at) note.textContent = "Отменён";
+      else {
+        if (payment.method && moneyMethodLabels[payment.method]) note.appendChild(dashboardEl("span", "student-payment-method", moneyMethodLabels[payment.method]));
+        if (payment.note) note.append((payment.method ? " · " : "") + payment.note);
+      }
       row.append(when, amount, note);
       if (!payment.cancelled_at) {
         const cancel = document.createElement("button");
@@ -1540,7 +1714,7 @@ async function openStudentCard(tab, record, onChange) {
   };
   const reload = async () => {
     const [payments, student] = await Promise.all([
-      db.from("student_payments").select("id,amount,paid_at,note,cancelled_at").eq("record_id", record.id).order("paid_at", { ascending: false }),
+      db.from("student_payments").select("id,amount,paid_at,note,method,cancelled_at").eq("record_id", record.id).order("paid_at", { ascending: false }),
       db.from("lead_students").select("price").eq("record_id", record.id).maybeSingle(),
     ]);
     const rows = payments.data || [];
@@ -1558,14 +1732,22 @@ async function openStudentCard(tab, record, onChange) {
     if (result.error || !result.data) { say("Не удалось сохранить. Проверьте права доступа."); return; }
     say(""); rememberStudentPrice(price); toast("Цена сохранена"); await reload(); onChange();
   };
+  // Способ и дата оплаты нужны «Поступлениям» на дашборде. Сегодня — время сейчас, прошлый день — полдень по Ташкенту.
+  const today = tashkentDateKey(new Date());
+  q("#studentDate").value = today; q("#studentDate").max = today;
   q("#studentAdd").onclick = async () => {
     const amount = moneyInputValue(q("#studentAmount"));
     if (!amount) { say("Введите сумму платежа."); return; }
+    const method = q("#studentMethod").value;
+    if (!method) { say("Выберите способ оплаты."); return; }
+    const day = q("#studentDate").value || today;
+    if (day > tashkentDateKey(new Date())) { say("Дата оплаты не может быть в будущем."); return; }
+    const paidAt = day === tashkentDateKey(new Date()) ? new Date().toISOString() : new Date(day + "T12:00:00+05:00").toISOString();
     setBusy(true);
-    const result = await db.from("student_payments").insert({ record_id: record.id, tab_id: tab.id, amount, note: q("#studentNote").value.trim().slice(0, 200) || null }).select("id").maybeSingle();
+    const result = await db.from("student_payments").insert({ record_id: record.id, tab_id: tab.id, amount, method, paid_at: paidAt, note: q("#studentNote").value.trim().slice(0, 200) || null }).select("id").maybeSingle();
     setBusy(false);
     if (result.error || !result.data) { say("Не удалось сохранить платёж. Проверьте права доступа."); return; }
-    say(""); q("#studentAmount").value = ""; q("#studentNote").value = "";
+    say(""); q("#studentAmount").value = ""; q("#studentNote").value = ""; q("#studentMethod").value = ""; q("#studentDate").value = tashkentDateKey(new Date());
     toast("Платёж добавлен"); await reload(); onChange();
   };
   dialog.showModal();
@@ -1617,6 +1799,10 @@ async function renderDashboard() {
   controls.appendChild(refresh);
   head.append(titles, controls);
   page.appendChild(head);
+  // Поступления за месяц из всех мест (CRM, бот, Payme, квитанции): грузятся сами, остальной дашборд их не ждёт.
+  const moneyHost = dashboardEl("section", "dash-card money-card");
+  page.appendChild(moneyHost);
+  renderMoneyBlock(moneyHost);
   if (!tab) { page.appendChild(dashboardEl("div", "empty-state", "Вкладка «Загрузка лидов через Excel» не найдена.")); return; }
   const loading = dashboardEl("div", "loading-row", "Загрузка…");
   page.appendChild(loading);
@@ -1649,7 +1835,7 @@ async function renderDashboard() {
     dashboardTile("Лиды", String(leadsInPeriod), "Всего: " + leadRows.length),
     dashboardTile("Ученики", String(studentsInPeriod), "Всего: " + studentRows.length, "good"),
     dashboardTile("Конверсия", conversion + "%", "Лид → ученик"),
-    dashboardTile("Поступило", moneyText(moneyInPeriod), "Всего: " + moneyText(moneyTotal), "good"),
+    dashboardTile("Оплаты в CRM", moneyText(moneyInPeriod), "Всего: " + moneyText(moneyTotal), "good"),
     dashboardTile("Долг", moneyText(debtTotal), "Должников: " + debtors.length, debtTotal ? "bad" : ""),
     dashboardTile("Сумма по ученикам", moneyText(priceTotal), "Оплачено " + (priceTotal ? Math.round(Math.min(moneyTotal, priceTotal) / priceTotal * 100) : 0) + "%"),
   );
@@ -1732,6 +1918,270 @@ async function renderDashboard() {
   const lists = dashboardEl("div", "dash-two");
   lists.append(debts, recent);
   page.appendChild(lists);
+}
+// ---------- Поступления по месяцам (решения владельца 2026-11-30) ----------
+// Отчёт считает база (crm_money_report): оплаты в CRM, бот Super Intellekt Kids, Payme и квитанции, которые не
+// привязаны к этим оплатам. Месяц — по Ташкенту. Расходы: 10% операторам и 20% учителям (начислено за месяц) и
+// реклама (вводит руководитель вместе с планом). Сверка — квитанции, похожие на платежи CRM (тот же телефон).
+const moneySourceLabels = { crm: "Оплаты в CRM", bot: "Бот Super Intellekt Kids", payme: "Payme", receipt: "Квитанции" };
+const moneyDirectionLabels = { course: "Обучение", trial: "Пробные уроки", other: "Другое" };
+const moneyMethodLabels = { cash: "Наличные", card: "Карта", click: "Click", payme: "Payme", transfer: "Перевод", unknown: "Не указан", refund: "Возврат" };
+const moneyMonthNames = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const moneyMonthShort = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+function moneyMonthKey(date) { return tashkentDateKey(date).slice(0, 8) + "01"; }
+function moneyShiftMonth(key, delta) {
+  const [year, month] = key.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 8) + "01";
+}
+function moneyMonthLabel(key) { const [year, month] = key.split("-").map(Number); return moneyMonthNames[month - 1] + " " + year; }
+function moneyDayText(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Tashkent", day: "2-digit", month: "2-digit" }).formatToParts(date).map((part) => [part.type, part.value]));
+  return parts.day + "." + parts.month;
+}
+// Полосы разреза: подпись, полоса, сумма и доля.
+function moneyBreakdown(title, map, labels) {
+  const card = dashboardEl("section", "money-breakdown");
+  card.appendChild(dashboardEl("h3", "", title));
+  const entries = Object.entries(map || {}).map(([key, value]) => [key, Number(value) || 0]).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) { card.appendChild(dashboardEl("p", "subtle", "Поступлений нет.")); return card; }
+  const max = entries[0][1], sum = entries.reduce((total, [, value]) => total + value, 0);
+  for (const [key, value] of entries) {
+    const row = dashboardEl("div", "money-bar-row");
+    const bar = dashboardEl("div", "dash-bar"), fill = dashboardEl("i", "is-money");
+    fill.style.width = Math.max(3, Math.round(value / max * 100)) + "%";
+    bar.appendChild(fill);
+    row.append(dashboardEl("span", "money-bar-label", labels[key] || key), bar, dashboardEl("b", "", moneyText(value)), dashboardEl("small", "", Math.round(value / sum * 100) + "%"));
+    card.appendChild(row);
+  }
+  return card;
+}
+async function renderMoneyBlock(host) {
+  const current = moneyMonthKey(new Date());
+  const month = dashboardState.month && dashboardState.month <= current ? dashboardState.month : current;
+  dashboardState.month = month;
+  host.textContent = "";
+  const head = dashboardEl("div", "money-head");
+  const title = dashboardEl("div", "money-title");
+  title.append(dashboardEl("h2", "", "Поступления"), dashboardEl("p", "subtle", "CRM, бот, Payme и квитанции — без двойного счёта."));
+  const nav = dashboardEl("div", "money-month");
+  const prev = dashboardEl("button", "icon-button", "‹"); prev.type = "button"; prev.setAttribute("aria-label", "Прошлый месяц");
+  const next = dashboardEl("button", "icon-button", "›"); next.type = "button"; next.setAttribute("aria-label", "Следующий месяц");
+  next.disabled = month >= current;
+  prev.onclick = () => { dashboardState.month = moneyShiftMonth(month, -1); renderMoneyBlock(host); };
+  next.onclick = () => { if (month < current) { dashboardState.month = moneyShiftMonth(month, 1); renderMoneyBlock(host); } };
+  nav.append(prev, dashboardEl("b", "money-month-name", moneyMonthLabel(month)), next);
+  head.append(title, nav);
+  host.appendChild(head);
+  const loading = dashboardEl("div", "loading-row", "Загрузка…");
+  host.appendChild(loading);
+  const result = await db.rpc("crm_money_report", { p_month: month });
+  if (dashboardState.month !== month || !host.isConnected) return; // за это время открыли другой месяц или ушли со страницы
+  loading.remove();
+  if (result.data?.error === "forbidden") { host.remove(); return; } // у сотрудника нет раздела «Поступления»
+  if (result.error || !result.data?.ok) { host.appendChild(dashboardEl("div", "message error", "Не удалось загрузить поступления. Обновите страницу.")); return; }
+  const report = result.data;
+  const total = Number(report.total) || 0, prevTotal = Number(report.prev_total) || 0, plan = Number(report.plan) || 0;
+
+  const main = dashboardEl("div", "money-main");
+  const totalBox = dashboardEl("div", "money-total");
+  totalBox.append(dashboardEl("span", "", "Поступило за месяц"), dashboardEl("b", "", moneyText(total)));
+  const diff = dashboardEl("small", "money-diff");
+  if (prevTotal > 0) {
+    const pct = Math.round((total - prevTotal) / prevTotal * 100);
+    diff.classList.add(pct >= 0 ? "is-up" : "is-down");
+    diff.append(dashboardEl("b", "", (pct >= 0 ? "▲ " : "▼ ") + Math.abs(pct) + "%"), " ", dashboardEl("span", "", "к прошлому месяцу"), " · ", moneyText(prevTotal));
+  } else diff.appendChild(dashboardEl("span", "", "В прошлом месяце поступлений не было"));
+  totalBox.appendChild(diff);
+  if (Number(report.refunds) < 0) {
+    const refunds = dashboardEl("small", "money-refunds");
+    refunds.append(dashboardEl("span", "", "Возвраты"), " ", moneyText(-Number(report.refunds)));
+    totalBox.appendChild(refunds);
+  }
+  const planBox = dashboardEl("div", "money-plan");
+  const planHead = dashboardEl("div", "money-plan-head");
+  const planLabel = dashboardEl("span"); planLabel.append(dashboardEl("span", "", "План на месяц"), " ", dashboardEl("b", "", plan ? moneyText(plan) : "не задан"));
+  const edit = dashboardEl("button", "button secondary money-edit", plan ? "Изменить" : "Задать план");
+  edit.type = "button";
+  edit.onclick = () => openMoneyMonthDialog(month, report, () => renderMoneyBlock(host));
+  planHead.append(planLabel, edit);
+  planBox.appendChild(planHead);
+  if (plan) {
+    const pct = Math.round(total / plan * 100);
+    const bar = dashboardEl("div", "money-plan-bar"), fill = dashboardEl("i");
+    fill.style.width = Math.min(100, Math.max(0, pct)) + "%";
+    bar.appendChild(fill);
+    const foot = dashboardEl("small", "money-plan-foot");
+    foot.append(dashboardEl("span", "", "Выполнено"), " ", dashboardEl("b", "", pct + "%"), " · ");
+    if (plan > total) foot.append(dashboardEl("span", "", "осталось"), " ", dashboardEl("b", "", moneyText(plan - total)));
+    else foot.appendChild(dashboardEl("span", "", "План выполнен"));
+    planBox.append(bar, foot);
+  }
+  // Прогноз только для текущего месяца и не в первые дни: по среднему за прошедшие дни.
+  if (month === current) {
+    const day = Number(tashkentDateKey(new Date()).slice(8, 10));
+    const [year, monthNo] = month.split("-").map(Number);
+    const days = new Date(Date.UTC(year, monthNo, 0)).getUTCDate();
+    if (day >= 3 && total > 0) {
+      const forecast = dashboardEl("small", "money-forecast");
+      forecast.append(dashboardEl("span", "", "Прогноз на конец месяца"), " ", dashboardEl("b", "", moneyText(Math.round(total / day * days))));
+      planBox.appendChild(forecast);
+    }
+  }
+  main.append(totalBox, planBox);
+  host.appendChild(main);
+
+  const expenses = report.expenses || {};
+  const operators = Number(expenses.operators) || 0, teachers = Number(expenses.teachers) || 0;
+  const ads = expenses.ads == null ? null : Number(expenses.ads);
+  const profit = total - operators - teachers - (ads || 0);
+  const tiles = dashboardEl("div", "dash-tiles money-tiles");
+  const adsTile = dashboardTile("Реклама", ads == null ? "—" : moneyText(ads), ads == null ? "Нажмите, чтобы ввести" : "Введено вручную");
+  adsTile.classList.add("is-clickable"); adsTile.tabIndex = 0; adsTile.setAttribute("role", "button");
+  adsTile.onclick = () => openMoneyMonthDialog(month, report, () => renderMoneyBlock(host));
+  adsTile.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); adsTile.click(); } };
+  tiles.append(
+    dashboardTile("Операторам 10%", moneyText(operators), "Начислено за месяц"),
+    dashboardTile("Учителям 20%", moneyText(teachers), "Начислено за месяц"),
+    adsTile,
+    dashboardTile("Чистая прибыль", moneyText(profit), "Поступления минус расходы", profit >= 0 ? "good" : "bad"),
+  );
+  host.appendChild(tiles);
+
+  const grid = dashboardEl("div", "money-grid");
+  grid.append(
+    moneyBreakdown("По направлениям", report.by_direction, moneyDirectionLabels),
+    moneyBreakdown("По способам оплаты", report.by_method, moneyMethodLabels),
+    moneyBreakdown("Откуда деньги", Object.fromEntries(Object.entries(report.by_source || {}).filter(([, value]) => Number(value) > 0)), moneySourceLabels),
+  );
+  host.appendChild(grid);
+
+  // Шесть месяцев по столбикам; выбранный — ярче.
+  const chart = dashboardEl("section", "money-months");
+  chart.appendChild(dashboardEl("h3", "", "По месяцам"));
+  const columns = dashboardEl("div", "dash-columns money-columns");
+  const monthsData = Array.isArray(report.months) ? report.months : [];
+  const maxMonth = Math.max(1, ...monthsData.map((row) => Number(row.total) || 0));
+  for (const row of monthsData) {
+    const amount = Number(row.total) || 0;
+    const column = dashboardEl("button", "dash-column" + (row.m === month ? " is-current" : ""));
+    column.type = "button";
+    column.title = moneyMonthLabel(row.m) + " · " + moneyText(amount);
+    const fill = dashboardEl("i"); fill.style.height = Math.max(amount ? 4 : 0, Math.round(amount / maxMonth * 100)) + "%";
+    column.append(dashboardEl("em", "", amount ? String(Math.round(amount / 100000) / 10).replace(".", ",") + " млн" : ""), fill, dashboardEl("small", "", moneyMonthShort[Number(row.m.slice(5, 7)) - 1]));
+    column.onclick = () => { dashboardState.month = row.m; renderMoneyBlock(host); };
+    columns.appendChild(column);
+  }
+  chart.appendChild(columns);
+  host.appendChild(chart);
+
+  const suspects = Array.isArray(report.suspects) ? report.suspects : [];
+  if (suspects.length) host.appendChild(moneyReconcile(suspects, () => renderMoneyBlock(host)));
+
+  // Платежи месяца: сначала новые; длинный список — по кнопке.
+  const items = Array.isArray(report.items) ? report.items : [];
+  const list = dashboardEl("section", "money-list");
+  const listHead = dashboardEl("h3"); listHead.append(dashboardEl("span", "", "Платежи месяца"), " ", dashboardEl("small", "", String(items.length)));
+  list.appendChild(listHead);
+  if (!items.length) list.appendChild(dashboardEl("p", "subtle", "В этом месяце платежей нет."));
+  const rows = items.map((item) => {
+    const row = dashboardEl("div", "dash-row is-static money-row" + (Number(item.amount) < 0 ? " is-refund" : ""));
+    const who = dashboardEl("span", "dash-row-main");
+    const meta = dashboardEl("small");
+    meta.append(moneyDayText(item.at), " · ", dashboardEl("span", "", moneySourceLabels[item.src] || item.src), " · ", dashboardEl("span", "", moneyMethodLabels[item.method] || item.method));
+    if (item.receipt_no) meta.append(" · ", dashboardEl("span", "money-receipt-no", "🧾 №" + item.receipt_no));
+    who.append(dashboardEl("b", "", String(item.who || "").trim() || "Без имени"), meta);
+    row.append(who, dashboardEl("b", Number(item.amount) < 0 ? "dash-row-debt" : "dash-row-paid", moneyText(item.amount)));
+    return row;
+  });
+  rows.slice(0, 15).forEach((row) => list.appendChild(row));
+  if (rows.length > 15) {
+    const more = dashboardEl("button", "button secondary money-more", "Показать все");
+    more.type = "button";
+    more.onclick = () => { rows.slice(15).forEach((row) => list.insertBefore(row, more)); more.remove(); };
+    list.appendChild(more);
+  }
+  host.appendChild(list);
+}
+// Сверка: квитанция с тем же телефоном, что у платежа в CRM, — возможно, это одни и те же деньги.
+function moneyReconcile(suspects, onChange) {
+  const box = dashboardEl("section", "money-reconcile");
+  const head = dashboardEl("h3"); head.append(dashboardEl("span", "", "Сверка квитанций"), " ", dashboardEl("small", "", String(suspects.length)));
+  box.append(head, dashboardEl("p", "subtle", "Квитанция и платёж в CRM с одним телефоном. Если это одни и те же деньги — нажмите «Одна оплата», и сумма не посчитается дважды."));
+  const link = async (button, receipt, payment, linkIt) => {
+    box.querySelectorAll("button").forEach((node) => { node.disabled = true; });
+    const result = await db.rpc("crm_receipt_link", { p_receipt: receipt, p_payment: payment, p_link: linkIt });
+    if (result.error || !result.data?.ok) {
+      box.querySelectorAll("button").forEach((node) => { node.disabled = false; });
+      toast("Не удалось сохранить. Обновите страницу.");
+      return;
+    }
+    toast(linkIt ? "Связано: одна оплата" : "Отмечено: разные деньги");
+    onChange();
+  };
+  for (const suspect of suspects) {
+    const card = dashboardEl("div", "money-suspect");
+    const top = dashboardEl("div", "money-suspect-top");
+    const what = dashboardEl("span");
+    what.append(dashboardEl("span", "", "Квитанция"), " №" + (suspect.receipt_no || "—") + " · " + moneyDayText(suspect.at) + " · ", dashboardEl("b", "", moneyText(suspect.amount)), " · " + String(suspect.who || ""));
+    top.appendChild(what);
+    card.appendChild(top);
+    const candidates = Array.isArray(suspect.candidates) ? suspect.candidates : [];
+    for (const payment of candidates) {
+      const row = dashboardEl("div", "money-candidate");
+      const text = dashboardEl("span");
+      text.append(dashboardEl("span", "", "Платёж в CRM"), " · " + moneyDayText(payment.at) + " · ", dashboardEl("b", "", moneyText(payment.amount)));
+      if (payment.linked) text.append(" · ", dashboardEl("em", "", "уже с квитанцией"));
+      const yes = dashboardEl("button", "button secondary", "Одна оплата"); yes.type = "button";
+      yes.onclick = () => link(yes, suspect.receipt, payment.id, true);
+      row.append(text, yes);
+      card.appendChild(row);
+    }
+    const no = dashboardEl("button", "money-different", "Это разные деньги"); no.type = "button";
+    no.onclick = async () => {
+      box.querySelectorAll("button").forEach((node) => { node.disabled = true; });
+      const results = await Promise.all(candidates.map((payment) => db.rpc("crm_receipt_link", { p_receipt: suspect.receipt, p_payment: payment.id, p_link: false })));
+      if (results.some((result) => result.error || !result.data?.ok)) { box.querySelectorAll("button").forEach((node) => { node.disabled = false; }); toast("Не удалось сохранить. Обновите страницу."); return; }
+      toast("Отмечено: разные деньги");
+      onChange();
+    };
+    card.appendChild(no);
+    box.appendChild(card);
+  }
+  return box;
+}
+function openMoneyMonthDialog(month, report, onSaved) {
+  document.getElementById("moneyMonthDialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "moneyMonthDialog"; dialog.className = "callback-dialog money-dialog";
+  dialog.addEventListener("cancel", () => dialog.remove());
+  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>План и реклама</h2><p class="subtle" id="moneyDialogMonth"></p></div>'
+    + '<label class="callback-calendar"><span>План выручки на месяц (so‘m)</span><input type="text" inputmode="numeric" id="moneyPlanInput" autocomplete="off"></label>'
+    + '<label class="callback-calendar"><span>Расходы на рекламу за месяц (so‘m)</span><input type="text" inputmode="numeric" id="moneyAdsInput" autocomplete="off"></label>'
+    + '<p class="call-info">Пустое поле — не задано. 10% операторам и 20% учителям CRM считает сама.</p>'
+    + '<div class="callback-message hidden" id="moneyMonthMessage" role="status"></div>'
+    + '<div class="callback-actions"><button type="button" class="button primary" id="moneyMonthSave">Сохранить</button><button type="button" class="button secondary" id="moneyMonthClose">Закрыть</button></div></form>';
+  document.body.appendChild(dialog);
+  const q = (selector) => dialog.querySelector(selector);
+  q("#moneyDialogMonth").textContent = moneyMonthLabel(month);
+  const planInput = q("#moneyPlanInput"), adsInput = q("#moneyAdsInput");
+  if (report.plan != null) { planInput.value = String(report.plan); formatMoneyInput(planInput); }
+  if (report.expenses?.ads != null) { adsInput.value = String(report.expenses.ads); formatMoneyInput(adsInput); }
+  [planInput, adsInput].forEach((input) => input.addEventListener("blur", () => formatMoneyInput(input)));
+  const say = (text) => { q("#moneyMonthMessage").textContent = text; q("#moneyMonthMessage").classList.toggle("hidden", !text); };
+  const finish = () => { dialog.close(); dialog.remove(); };
+  q("#moneyMonthClose").onclick = finish;
+  q("#moneyMonthSave").onclick = async () => {
+    const valueOf = (input) => (input.value.trim() ? moneyInputValue(input) : null);
+    const button = q("#moneyMonthSave");
+    button.disabled = true;
+    const result = await db.rpc("crm_money_set_month", { p_month: month, p_plan: valueOf(planInput), p_ads: valueOf(adsInput) });
+    button.disabled = false;
+    if (result.error || !result.data?.ok) { say(result.data?.error === "forbidden" ? "Нет прав на этот раздел." : "Не удалось сохранить. Попробуйте ещё раз."); return; }
+    finish(); toast("Сохранено"); onSaved();
+  };
+  dialog.showModal();
 }
 // ---------- Skript va reglament: скрипт продаж и регламент (правится прямо в CRM) ----------
 const scriptTabName = "Skript va reglament";
@@ -3015,7 +3465,7 @@ $("accessWaitLogout").onclick = async () => {
 };
 // ---------- Раздел «Доступ» (только владелец) ----------
 const accessSections = [
-  ["leads", "Лиды и ученики"], ["script", "Скрипт"], ["dashboard", "Дашборд"],
+  ["leads", "Лиды и ученики"], ["script", "Скрипт"], ["dashboard", "Дашборд"], ["money", "Поступления"],
   ["vacancies", "Вакансии"], ["archive", "Архив"], ["tabs", "Другие вкладки"]
 ];
 const accessStatusText = { pending: "Ждёт решения", approved: "Есть доступ", blocked: "Доступ закрыт" };
