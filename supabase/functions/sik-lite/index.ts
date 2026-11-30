@@ -767,6 +767,9 @@ async function savePhone(p: Row, raw: unknown): Promise<boolean> {
   const phone = k ? `+998${k}` : digits.length >= 10 && digits.length <= 15 ? `+${digits}` : "";
   if (!phone) return false;
   await saveParent(p, { phone, phone_key: k || digits });
+  // the phone of a Tez aytish family: the trigger on sik_parents has just given it its child with the results — an old
+  // student of the centre, not a new prospect for the operators
+  if ((await legacyKidsOf(p.telegram_id)).length) return true;
   const { count } = await db.from("sik_bookings").select("id", { count: "exact", head: true }).eq("parent_id", p.telegram_id);
   if (!count) await crmProspect(p);
   return true;
@@ -795,6 +798,14 @@ const askAge = (p: Row) => send(p.telegram_id, `🎂 ${esc(p.state_data?.child_n
 async function gotPhone(p: Row, k: string) {
   await savePhone(p, k);
   await send(p.telegram_id, "✅ Raqam qabul qilindi.", { reply_markup: { remove_keyboard: true } });
+  // a Tez aytish family: the child is already here, a student with his results — no registration
+  const legacy = await legacyKidsOf(p.telegram_id);
+  if (legacy.length) {
+    await saveParent(p, { state: "done", state_data: {} });
+    const pts = await totals(legacy.map((l: Row) => String(l.child_id)));
+    const lines = legacy.map((l: Row) => `🐻 <b>${esc(l.name)}</b> — ${pts[String(l.child_id)]?.points ?? 0} ball`);
+    return await send(p.telegram_id, ["🎉 Farzandingiz Tez aytishdagi natijalari bilan shu yerda:", ...lines, "", "Super Ayiq doim ochiq: har kuni 1 ta tez aytish — ayiqcha o‘sadi."].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
+  }
   return p.parent_name ? await askChild(p) : await askParentName(p);
 }
 async function gotAge(p: Row, age: number) {
@@ -1228,12 +1239,13 @@ async function redeemInvite(p: Row, code: string) {
   }
   if (mine) return await showMenu(p);
   if (Date.parse(inv.created_at) < Date.now() - INVITE_DAYS * 86400000) return await send(p.telegram_id, "Bu kodning muddati o‘tgan. Administratordan yangi kod so‘rang.");
-  const kidsBefore = await childrenOf(p.telegram_id);
   const at = new Date().toISOString();
   const { data: took } = await db.from("sik_invites").update({ used_by: p.telegram_id, used_at: at }).eq("code", code).is("used_by", null).select("code");
   if (!took?.length) return await send(p.telegram_id, "Bu kod allaqachon ishlatilgan. Administratordan yangi kod so‘rang.");
   const k = phoneKey(inv.phone);
-  await saveParent(p, { parent_name: p.parent_name ?? inv.parent_name ?? null, ...(k && !p.phone ? { phone: `+998${k}`, phone_key: k } : {}), source: p.source ?? "admin", state: "done", state_data: {} });
+  await saveParent(p, { parent_name: p.parent_name ?? inv.parent_name ?? null, ...(k && !p.phone ? { phone: `+998${k}`, phone_key: k } : {}), source: p.source ?? (inv.teacher_id ? "teacher" : "admin"), state: "done", state_data: {} });
+  // read after the phone is saved: a Tez aytish child that came with this phone is found by name, not made twice
+  const kidsBefore = await childrenOf(p.telegram_id);
   const lesson = inv.lesson_id ? (await lessonsById([inv.lesson_id]))[inv.lesson_id] ?? null : null;
   const price = (await settings()).prices.price;
   const made: Row[] = [];
@@ -1252,6 +1264,7 @@ async function redeemInvite(p: Row, code: string) {
     made.push({ child, b });
   }
   if (!made.length) return await showMenu(p);
+  if (inv.teacher_id) return await teacherInviteTaken(p, inv, made.map((x) => x.child));
   const names = made.map((x) => esc(x.child.name)).join(", ");
   if (inv.paid) {
     // The cash the administrator took at the meeting: a receipt and the family's balance (as a card payment would).
@@ -1266,6 +1279,42 @@ async function redeemInvite(p: Row, code: string) {
     return await send(p.telegram_id, [`✅ Xush kelibsiz, ${esc(parentName(p))}!`, `<b>${names}</b> — Super Intellekt Kids oilasida.`, lesson ? `📅 Sinov darsi: ${fmtWhen(lesson.starts_at)}` : "", "", `🐻 Super Ayiq uyg‘ondi! Har kuni 1 ta tez aytish — ayiqcha o‘sadi.${until ? ` Ilova ${fmtWhen(until)} gacha ochiq.` : ""}`].filter((x) => x !== "").join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
   }
   return await send(p.telegram_id, `✅ Xush kelibsiz, ${esc(parentName(p))}! <b>${names}</b> ro‘yxatga olindi.\n${made[0].b ? "📅 Joy band qilindi — to‘lov va chek ilovada." : "📅 Sinov darsi kuni va to‘lov — ilovada."}`, inline([[app("🐻 Super Ayiq’ni ochish")]]));
+}
+
+// A teacher's invitation (sik-teacher «+ O‘quvchi», owner 2026-11-30): the children are his students at once — Super
+// Ayiq always open; a child that already has a teacher keeps him. A Tez aytish student he invited comes with his
+// results (sik_legacy_attach). The teacher and the owners hear it from the sik-teacher tick (the link waits there with
+// told_at empty).
+async function teacherInviteTaken(p: Row, inv: Row, kids: Row[]) {
+  const teacher = Number(inv.teacher_id);
+  const at = new Date().toISOString();
+  for (const child of kids) {
+    if (!dryOut()) {
+      if (child.status !== "student") await db.from("sik_children").update({ status: "student", access_until: null, updated_at: at }).eq("id", child.id);
+      const { error } = await db.from("sik_teacher_students").upsert({ child_id: child.id, teacher_id: teacher, since: at, set_by: teacher, how: "invite" }, { onConflict: "child_id", ignoreDuplicates: true });
+      if (error) console.error("teacher link", error.code);
+    }
+    child.status = "student";
+    await award(child.id, "welcome", WELCOME_POINTS, "welcome", "Xush kelibsiz");
+  }
+  let brought = 0;
+  if (inv.legacy_id && kids[0] && !dryOut()) {
+    const { error } = await db.rpc("sik_legacy_attach", { p_legacy: inv.legacy_id, p_child: kids[0].id });
+    if (error) console.error("legacy attach", error.code);
+    else brought = await pointsOf(kids[0].id);
+  }
+  const { data: t } = await db.from("sik_staff").select("name,username").eq("telegram_id", teacher).maybeSingle();
+  const who = t?.name ? `ustoz ${t.name}` : t?.username ? `ustoz @${t.username}` : "ustozingiz";
+  const lines = [`✅ Xush kelibsiz, ${esc(parentName(p))}!`, `<b>${kids.map((c) => esc(c.name)).join(", ")}</b> — ${esc(who)} o‘quvchisi, Super Intellekt Kids oilasida 🎉`];
+  if (brought) lines.push(`⭐ Tez aytishdagi natijalari saqlandi: <b>${brought} ball</b>.`);
+  lines.push("", "🐻 Super Ayiq doim ochiq: har kuni 1 ta tez aytish (30 soniya) — ayiqcha o‘sadi, ball yig‘iladi.");
+  return await send(p.telegram_id, lines.join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
+}
+// The children of the old Tez aytish platform that came to this parent with their results (sik_legacy_students).
+async function legacyKidsOf(parentId: number): Promise<Row[]> {
+  const { data, error } = await db.from("sik_legacy_students").select("child_id,name").eq("parent_id", parentId).not("child_id", "is", null).limit(10);
+  if (error) console.error("legacy kids", error.code);
+  return data ?? [];
 }
 
 // ---------- staff ----------
