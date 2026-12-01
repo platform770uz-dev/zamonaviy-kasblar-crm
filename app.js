@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-39";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-40";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -8,7 +8,7 @@ const db = createClient(config.url, config.publishableKey, {
 const $ = (id) => document.getElementById(id);
 // Открытая папка раздела «Вакансии» переживает обновление страницы.
 function readHrFolder() { try { return localStorage.getItem("crm.hrFolder.v1") || ""; } catch { return ""; } }
-const state = { user: null, crmRole: null, selectedCustomRecord: null, leads: [], orders: [], promos: [], shows: [], tabs: [], selectedLead: null, selectedOrder: null, candidates: [], vacancyRecords: [], leadsWarning: "", hrFolder: readHrFolder(), hrVerdict: "all", hrClosedShelves: new Set(["rejected", "site:rejected", "form:rejected"]), ownerToken: "", leadAccess: false, manager: false, language: localStorage.getItem("crm-language") || "uz" };
+const state = { user: null, crmRole: null, selectedCustomRecord: null, leads: [], orders: [], promos: [], shows: [], tabs: [], selectedLead: null, selectedOrder: null, candidates: [], vacancyRecords: [], leadsWarning: "", hrFolder: readHrFolder(), hrVerdict: "all", hrClosedShelves: new Set(["rejected"]), ownerToken: "", leadAccess: false, manager: false, language: localStorage.getItem("crm-language") || "uz" };
 const excelLeadsTabName = "Загрузка лидов через Excel";
 // В базе вкладка называется по-старому (по этому имени её находят вебхук meta-yba-webhook и код CRM),
 // а в интерфейсе — коротко «Лиды». Само имя в базе не меняем.
@@ -412,10 +412,11 @@ function hrIsSite(c) {
   return String(c.raw?.values?.form_id || "").startsWith("hr-site:") || Object.keys(c.answers || {}).some((key) => hrKey(key) === hrSiteTestKey);
 }
 // Кандидат в одном виде для обоих источников. rows и verdict считаются один раз: ответы анкеты не меняются.
+// Прошедшие тест на сайте — своя папка рядом с папкой лид-формы той же вакансии (просьба владельца 2026-12-01).
 function hrCandidate(base) {
   const c = { search: null, ...base };
-  c.folderKey = hrKey(c.folderTitle);
   c.site = hrIsSite(c);
+  c.folderKey = (c.site ? "site:" : "") + hrKey(c.folderTitle);
   c.rows = hrAnswers(c);
   c.verdict = hrVerdict(c.rows);
   return c;
@@ -451,7 +452,7 @@ function hrFolders(list) {
   const map = new Map();
   for (const c of list) {
     let folder = map.get(c.folderKey);
-    if (!folder) { folder = { key: c.folderKey, title: c.folderTitle, items: [], forms: [], last: -1 }; map.set(c.folderKey, folder); }
+    if (!folder) { folder = { key: c.folderKey, title: c.folderTitle, site: c.site, items: [], forms: [], last: -1 }; map.set(c.folderKey, folder); }
     folder.items.push(c);
     if (!folder.forms.includes(c.formName)) folder.forms.push(c.formName);
     const time = Date.parse(c.date) || 0;
@@ -472,37 +473,15 @@ function hrCandidateCard(c, withStage = true) {
     (withStage ? statusPill(c.stage) : "") + "</span>" + (chips ? '<span class="hr-card-chips">' + chips + "</span>" : "") +
     (verdict || note ? '<span class="hr-card-foot">' + verdict + note + "</span>" : "") + "</button>";
 }
+// Пометка папки и кандидата «Тест на сайте»: название папки то же, что у лид-формы, отличает их эта пометка.
+const hrSiteBadge = (site) => (site ? '<span class="hr-site-badge"><i aria-hidden="true">🌐</i><span>Тест на сайте</span></span>' : "");
 function hrFolderTile(folder) {
   const fresh = folder.items.filter((c) => c.stage === "new").length;
-  return '<button type="button" class="hr-folder" data-folder="' + escapeHtml(folder.key) + '"><span class="hr-folder-icon" aria-hidden="true">' + folder.icon +
-    '</span><span class="hr-folder-body"><span class="hr-folder-title">' + escapeHtml(folder.title) + '</span><span class="hr-folder-stats">' +
+  return '<button type="button" class="hr-folder' + (folder.site ? " is-site" : "") + '" data-folder="' + escapeHtml(folder.key) + '"><span class="hr-folder-icon" aria-hidden="true">' + folder.icon +
+    '</span><span class="hr-folder-body"><span class="hr-folder-title">' + escapeHtml(folder.title) + "</span>" + hrSiteBadge(folder.site) + '<span class="hr-folder-stats">' +
     '<span class="hr-folder-new' + (fresh ? "" : " is-zero") + '"><span>Новые</span><b>' + fresh + "</b></span>" +
     '<span class="hr-folder-total"><span>Всего</span><b>' + folder.items.length + "</b></span></span>" +
     '<span class="hr-folder-date"><span>Последняя заявка</span><b>' + escapeHtml(dateText(folder.last > 0 ? folder.last : null)) + "</b></span></span></button>";
-}
-// Полки по этапам. key полки — этап, в колонке — «колонка:этап», чтобы свёрнутая полка одной колонки не сворачивала другую.
-function hrShelves(items, column) {
-  return hrStages.map((stage) => {
-    const list = items.filter((c) => c.stage === stage);
-    const key = column ? column + ":" + stage : stage;
-    if (!list.length) return '<div class="hr-shelf is-empty"><span class="hr-shelf-name">' + hrShelfTitles[stage] + '</span><b class="hr-shelf-count">0</b></div>';
-    return '<details class="hr-shelf" data-stage="' + stage + '" data-shelf="' + key + '"' + (state.hrClosedShelves.has(key) ? "" : " open") + '><summary class="hr-shelf-title"><span class="hr-shelf-name">' +
-      hrShelfTitles[stage] + '</span><b class="hr-shelf-count">' + list.length + '</b></summary><div class="lead-list">' + list.map((c) => hrCandidateCard(c, false)).join("") + "</div></details>";
-  }).join("");
-}
-// Заявки с сайта — отдельной колонкой рядом с лид-формой (просьба владельца 2026-12-01).
-// Колонки появляются, только если в папке есть заявки обоих видов; на узком экране колонки идут одна под другой.
-const hrColumns = [
-  { key: "site", icon: "🌐", title: "С сайта", note: "hr.superayiq.uz", test: (c) => c.site },
-  { key: "form", icon: "📋", title: "Лид-форма", note: "Facebook", test: (c) => !c.site }
-];
-function hrColumnsView(shown) {
-  return '<div class="hr-columns">' + hrColumns.map((column) => {
-    const items = shown.filter(column.test);
-    return '<section class="hr-column" data-column="' + column.key + '"><h3 class="hr-column-title"><span class="hr-column-icon" aria-hidden="true">' + column.icon +
-      '</span><span class="hr-column-name">' + column.title + '</span><span class="hr-column-note">' + column.note + '</span><b class="hr-column-count">' + items.length +
-      '</b></h3><div class="hr-shelves">' + hrShelves(items, column.key) + "</div></section>";
-  }).join("") + "</div>";
 }
 function hrFolderView(folder, query) {
   const matches = folder.items.filter((c) => !query || hrSearchText(c).includes(query));
@@ -514,19 +493,25 @@ function hrFolderView(folder, query) {
     .filter(([key]) => key === "all" || counts[key] > 0)
     .map(([key, label]) => '<button type="button" class="hr-verdict-chip ' + key + (verdict === key ? " is-active" : "") + '" data-verdict="' + key + '" aria-pressed="' + (verdict === key) +
       '"><span>' + label + "</span><b>" + counts[key] + "</b></button>").join("");
-  const split = folder.items.some((c) => c.site) && folder.items.some((c) => !c.site);
-  const shelves = split ? hrColumnsView(shown) : '<div class="hr-shelves">' + hrShelves(shown, "") + "</div>";
-  const forms = folder.forms.filter((name) => name && name !== folder.title && !/^Новая вакансия \d+$/.test(name));
+  const shelves = hrStages.map((stage) => {
+    const items = shown.filter((c) => c.stage === stage);
+    if (!items.length) return '<div class="hr-shelf is-empty"><span class="hr-shelf-name">' + hrShelfTitles[stage] + '</span><b class="hr-shelf-count">0</b></div>';
+    return '<details class="hr-shelf" data-stage="' + stage + '"' + (state.hrClosedShelves.has(stage) ? "" : " open") + '><summary class="hr-shelf-title"><span class="hr-shelf-name">' +
+      hrShelfTitles[stage] + '</span><b class="hr-shelf-count">' + items.length + '</b></summary><div class="lead-list">' + items.map((c) => hrCandidateCard(c, false)).join("") + "</div></details>";
+  }).join("");
+  // В папке сайта вместо форм Ads Manager — адрес сайта: форма «… | hr.superayiq.uz» — это не форма Meta.
+  const forms = folder.site ? [] : folder.forms.filter((name) => name && name !== folder.title && !/^Новая вакансия \d+$/.test(name));
   return '<div class="hr-folder-head"><button type="button" class="button secondary hr-back" data-hr-back>← Все папки</button>' +
-    '<div class="hr-folder-heading"><span class="hr-folder-icon" aria-hidden="true">' + folder.icon + '</span><div class="hr-folder-heading-text"><h2>' + escapeHtml(folder.title) + "</h2>" +
+    '<div class="hr-folder-heading"><span class="hr-folder-icon" aria-hidden="true">' + folder.icon + '</span><div class="hr-folder-heading-text"><h2>' + escapeHtml(folder.title) + "</h2>" + hrSiteBadge(folder.site) +
+    (folder.site ? '<p class="hr-folder-forms"><span>Сайт</span><b>hr.superayiq.uz</b></p>' : "") +
     (forms.length ? '<p class="hr-folder-forms"><span>' + (forms.length > 1 ? "Формы в Ads Manager" : "Форма в Ads Manager") + "</span>" + forms.map((name) => "<b>" + escapeHtml(name) + "</b>").join("") + "</p>" : "") +
     "</div></div></div>" + (counts.all > 1 && filters ? '<div class="hr-verdict-filter" role="group" aria-label="Оценка анкеты">' + filters + "</div>" : "") +
-    (shown.length ? shelves : '<div class="empty-state"><span class="empty-icon">◎</span><b>Никого не нашли</b><p class="subtle">Измените поиск.</p></div>');
+    (shown.length ? '<div class="hr-shelves">' + shelves + "</div>" : '<div class="empty-state"><span class="empty-icon">◎</span><b>Никого не нашли</b><p class="subtle">Измените поиск.</p></div>');
 }
 function hrSearchView(folders, query) {
   return folders.map((folder) => ({ folder, items: folder.items.filter((c) => hrSearchText(c).includes(query)) })).filter((group) => group.items.length)
     .map(({ folder, items }) => '<section class="hr-group"><h2 class="hr-group-title"><span class="hr-group-icon" aria-hidden="true">' + folder.icon + "</span><span>" +
-      escapeHtml(folder.title) + '</span><span class="hr-group-count">' + items.length + '</span></h2><div class="lead-list">' + items.map((c) => hrCandidateCard(c)).join("") + "</div></section>").join("");
+      escapeHtml(folder.title) + "</span>" + hrSiteBadge(folder.site) + '<span class="hr-group-count">' + items.length + '</span></h2><div class="lead-list">' + items.map((c) => hrCandidateCard(c)).join("") + "</div></section>").join("");
 }
 function openHrFolder(key) {
   state.hrFolder = key;
@@ -581,7 +566,7 @@ function renderLeads() {
   list.querySelectorAll("[data-hr-back]").forEach((button) => { button.onclick = () => openHrFolder(""); });
   list.querySelectorAll("[data-verdict]").forEach((button) => { button.onclick = () => { state.hrVerdict = button.dataset.verdict; renderLeads(); }; });
   list.querySelectorAll("details.hr-shelf").forEach((shelf) => shelf.addEventListener("toggle", () => {
-    if (shelf.open) state.hrClosedShelves.delete(shelf.dataset.shelf); else state.hrClosedShelves.add(shelf.dataset.shelf);
+    if (shelf.open) state.hrClosedShelves.delete(shelf.dataset.stage); else state.hrClosedShelves.add(shelf.dataset.stage);
   }));
   bindOpenButtons();
 }
@@ -732,13 +717,16 @@ function openLead(c) {
   state.selectedLead = c;
   const rows = c.rows;
   $("leadDialogName").textContent = c.name || "Без имени";
-  $("leadDialogVacancy").innerHTML = '<span aria-hidden="true">' + hrFolderIcon(c.folderTitle) + "</span><span>" + escapeHtml(c.folderTitle) + "</span>";
+  $("leadDialogVacancy").innerHTML = '<span aria-hidden="true">' + hrFolderIcon(c.folderTitle) + "</span><span>" + escapeHtml(c.folderTitle) + "</span>" + hrSiteBadge(c.site);
+  $("leadDelete").classList.toggle("hidden", c.source !== "fb");
   const answers = rows.map((row) => {
     const mark = hrMark(row.tone);
     return '<div class="hr-answer ' + (row.tone || "neutral") + '"><span class="hr-answer-q" title="' + escapeHtml(row.full) + '">' + escapeHtml(row.label) +
       '</span><b class="hr-answer-a">' + (mark ? '<i aria-hidden="true">' + mark + "</i>" : "") + "<span>" + escapeHtml(row.value) + "</span></b></div>";
   }).join("");
-  const showForm = c.formName && c.formName !== c.folderTitle && !/^Новая вакансия \d+$/.test(c.formName);
+  // «… | hr.superayiq.uz» — вакансия сайта, а не форма Ads Manager; у кандидата из лид-формы, прошедшего тест, форма своя.
+  const siteForm = String(c.raw?.values?.form_id || "").startsWith("hr-site:");
+  const showForm = !siteForm && c.formName && c.formName !== c.folderTitle && !/^Новая вакансия \d+$/.test(c.formName);
   $("leadDialogInfo").innerHTML = '<div class="hr-dialog-summary">' + hrVerdictBadge(c.verdict) + '<span class="hr-dialog-date"><span>Заявка</span> ' +
     escapeHtml(dateText(c.date)) + "</span></div>" + detailRow("Телефон", c.phone) + (showForm ? detailRow("Форма в Ads Manager", c.formName) : "") +
     '<h3 class="hr-dialog-section">Звонки</h3>' + hrCallHistory(c) +
@@ -791,6 +779,26 @@ $("saveLead").onclick = async () => {
   }
   button.disabled = false;
   button.textContent = "Сохранить";
+};
+// «Удалить» кандидата (просьба владельца 2026-12-01). Удаляется запись вкладки «Вакансии Facebook»: триггер сначала
+// копирует её в архив базы (deleted_custom_records). Кандидатов старого пути (meta_admin_leads) клиент удалить не может —
+// у них кнопки нет. Если тот же телефон снова пройдёт тест, hr-test посчитает это повтором и карточку не создаст.
+$("leadDelete").onclick = async () => {
+  const c = state.selectedLead;
+  if (!c || c.source !== "fb") return;
+  const question = "Удалить кандидата из CRM? Копия останется в архиве базы.";
+  if (!window.confirm(state.language === "uz" ? uzText(question) : question)) return;
+  const button = $("leadDelete");
+  button.disabled = true;
+  const { data, error } = await db.from("custom_records").delete().eq("id", c.raw.id).select("id").maybeSingle();
+  button.disabled = false;
+  if (error || !data) { showMessage("leadDialogMessage", "Не удалось удалить. Проверьте права доступа.", "error"); return; }
+  state.candidates = state.candidates.filter((item) => item.uid !== c.uid);
+  state.vacancyRecords = state.vacancyRecords.filter((record) => record.id !== c.raw.id);
+  state.selectedLead = null;
+  $("leadDialog").close();
+  renderHome(); renderLeads();
+  toast("Кандидат удалён");
 };
 // ---------- «Вакансии»: запись звонка кандидату (решение владельца 2026-11-30) ----------
 // Как «Записать звонок» у лидов: результат, нужные по нему поля и заметка. Звонок пишется в hr_calls (журнал), этап

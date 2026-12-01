@@ -122,8 +122,10 @@ export const uzPhrases = {
   "Новые": "Yangilar", "Приняты": "Qabul qilinganlar", "Всего": "Jami", "Последняя заявка": "Oxirgi ariza", "← Все папки": "← Barcha papkalar",
   "Форма в Ads Manager": "Ads Manager’dagi forma", "Формы в Ads Manager": "Ads Manager’dagi formalar", "Оценка анкеты": "Anketa bahosi",
   "Подходят": "Mos keladi", "Уточнить": "Aniqlash kerak", "Не подходят": "Mos kelmaydi", "Без названия": "Nomsiz",
-  // Колонки в папке: заявки с сайта hr.superayiq.uz и из лид-формы (superayiq-5)
-  "С сайта": "Saytdan", "Лид-форма": "Lid-forma",
+  // Папка прошедших тест на hr.superayiq.uz и «Удалить» в карточке кандидата (superayiq-5)
+  "Тест на сайте": "Saytdagi test", "Сайт": "Sayt", "Кандидат удалён": "Nomzod o‘chirildi",
+  "Удалить кандидата из CRM? Копия останется в архиве базы.": "Nomzod CRMdan o‘chirilsinmi? Nusxasi bazadagi arxivda qoladi.",
+  "Не удалось удалить. Проверьте права доступа.": "O‘chirib bo‘lmadi. Kirish huquqlarini tekshiring.",
   "Никого не нашли": "Hech kim topilmadi", "Измените поиск.": "Qidiruvni o‘zgartiring.",
   "Вакансии доступны только руководителю": "Vakansiyalar faqat rahbarga ochiq", "Вакансии доступны только руководителю.": "Vakansiyalar faqat rahbarga ochiq.",
   "Не удалось загрузить заявки. Обновите страницу.": "Arizalarni yuklab bo‘lmadi. Sahifani yangilang.",
