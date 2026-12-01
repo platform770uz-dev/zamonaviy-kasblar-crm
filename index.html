@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="./styles.css?v=polish-40">
+  <link rel="stylesheet" href="./styles.css?v=polish-41">
 </head>
 <body>
   <div class="app-shell">
@@ -139,6 +139,7 @@
     <div id="leadDialogInfo" class="detail-grid hr-dialog-info"></div>
     <label class="field-label" for="leadStatus">Этап найма</label>
     <select id="leadStatus" class="input-control"><option value="new">Новая</option><option value="contacted">Связались</option><option value="interview">Собеседование</option><option value="hired">Принята</option><option value="rejected">Отказ</option></select>
+    <div id="leadInterviewBox" class="hr-interview-box hidden"><label class="field-label" for="leadInterviewAt">Дата и время собеседования <span>встреча попадёт в Google Календарь</span></label><input id="leadInterviewAt" type="datetime-local" class="input-control"></div>
     <label class="field-label" for="leadNote">Заметка <span>видна только команде</span></label>
     <textarea id="leadNote" class="input-control note-area" maxlength="1200" placeholder="Например: перезвонить в четверг"></textarea>
         <div class="dialog-actions"><button class="button danger hidden" id="leadDelete" type="button">Удалить</button><a id="leadCall" class="button secondary hidden" href="#">☎ Позвонить</a><a id="leadTelegram" class="button secondary hidden" href="#" target="_blank" rel="noopener noreferrer">Telegram ↗</a><button class="button secondary" id="saveLead">Сохранить</button><button class="button primary" id="leadCallResult" type="button">Записать звонок</button></div>
@@ -189,7 +190,7 @@
   <div class="toast hidden" id="toast" role="status"></div>
   <script>window.SUPABASE_CONFIG={url:"https://uzivivmrixstxjvzkksz.supabase.co",publishableKey:"sb_publishable_8z5WQbInjqHDvigfDSOcuQ_FOq7LQWJ",googleLogin:true,pinLogin:false};</script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-  <script type="module" src="./app.js?v=polish-40"></script>
+  <script type="module" src="./app.js?v=polish-41"></script>
   <script type="module" src="./yba-results-panel.js?v=payment-receipt-1"></script>
   <script type="module" src="./intellekt-lab-results.js?v=20261026-2"></script>
   <script type="module" src="./nav-archive.js?v=polish-31"></script>

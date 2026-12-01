@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-40";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-41";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -732,6 +732,10 @@ function openLead(c) {
     '<h3 class="hr-dialog-section">Звонки</h3>' + hrCallHistory(c) +
     '<h3 class="hr-dialog-section">Ответы анкеты</h3><div class="hr-answers">' + (answers || '<p class="subtle">Ответов нет</p>') + "</div>";
   $("leadStatus").value = c.stage;
+  const upcoming = hrUpcomingInterview(c);
+  $("leadInterviewAt").value = upcoming ? tashkentInputValue(new Date(upcoming.next_at)) : "";
+  $("leadInterviewAt").min = tashkentInputValue(new Date());
+  hrToggleInterviewBox();
   $("leadNote").value = c.note;
   const call = $("leadCall");
   if (c.phone) {
@@ -747,16 +751,58 @@ function openLead(c) {
   showMessage("leadDialogMessage", "", "");
   if (!$("leadDialog").open) $("leadDialog").showModal(); // после записи звонка карточка перерисовывается открытой
 }
+// Дата собеседования прямо в карточке (просьба владельца 2026-12-01: «поговорил по телефону — а даты нет»).
+// Поле видно, когда выбран этап «Собеседование»; время пишется звонком «Пригласили на собеседование» (hr_calls),
+// как из «Записать звонок», поэтому встреча уходит в Google Календарь владельца (функция gcal-sync).
+// Ближайшее собеседование — как в gcal-sync: идём от последнего звонка, отказного вида или «Принят» — собеседования нет.
+function hrUpcomingInterview(c) {
+  for (const call of hrCallsOf(c)) {
+    if (call.result === "interview" && call.next_at) return Date.parse(call.next_at) > Date.now() - 2 * 3600000 ? call : null;
+    if (["refused", "not_fit", "wrong_number", "no_show", "hired"].includes(call.result)) return null;
+  }
+  return null;
+}
+function hrToggleInterviewBox() {
+  $("leadInterviewBox").classList.toggle("hidden", $("leadStatus").value !== "interview");
+}
+$("leadStatus").addEventListener("change", () => { hrToggleInterviewBox(); showMessage("leadDialogMessage", "", ""); });
 // Этап и заметка пишутся туда, откуда пришёл кандидат: meta_admin_leads или запись вкладки «Вакансии Facebook»
 // (этап — в «Holat» по-узбекски, заметка — в «Заметка»).
 $("saveLead").onclick = async () => {
   const c = state.selectedLead;
   if (!c) return;
+  const stage = hrStages.includes($("leadStatus").value) ? $("leadStatus").value : "new";
+  const note = $("leadNote").value.trim();
+  // Новое время собеседования — только если его указали и оно отличается от уже назначенного.
+  let interviewAt = "";
+  if (stage === "interview") {
+    const raw = $("leadInterviewAt").value;
+    const picked = raw ? new Date(raw + ":00+05:00").toISOString() : "";
+    const upcoming = hrUpcomingInterview(c);
+    // Дата обязательна, только когда этап меняют на «Собеседование»: у прошедшего собеседования заметку сохраняют без неё.
+    if (!picked && !upcoming && c.stage !== "interview") { showMessage("leadDialogMessage", "Укажите дату и время собеседования.", "error"); $("leadInterviewAt").focus(); return; }
+    if (picked && (!upcoming || Date.parse(upcoming.next_at) !== Date.parse(picked))) {
+      if (Date.parse(picked) < Date.now() + 30000) { showMessage("leadDialogMessage", "Время должно быть в будущем.", "error"); return; }
+      interviewAt = picked;
+    }
+  }
   const button = $("saveLead");
   button.disabled = true;
   button.textContent = "Сохранение…";
-  const stage = hrStages.includes($("leadStatus").value) ? $("leadStatus").value : "new";
-  const note = $("leadNote").value.trim();
+  if (interviewAt) {
+    const inserted = await db.from("hr_calls").insert({
+      candidate: c.uid, result: "interview", stage: "interview", next_at: interviewAt, reasons: [], note: null,
+      created_by_name: String(excelLeadEditedBy()).slice(0, 120),
+    }).select(hrCallColumns).single();
+    if (inserted.error || !inserted.data) {
+      showMessage("leadDialogMessage", "Не удалось сохранить время собеседования. Проверьте права доступа.", "error");
+      button.disabled = false;
+      button.textContent = "Сохранить";
+      return;
+    }
+    if (!(state.hrCalls instanceof Map)) state.hrCalls = new Map();
+    state.hrCalls.set(c.uid, [inserted.data, ...hrCallsOf(c)]);
+  }
   let saved = false;
   if (c.source === "meta") {
     const update = await db.from("meta_admin_leads").update({ pipeline_status: stage, crm_note: note })
@@ -775,7 +821,7 @@ $("saveLead").onclick = async () => {
     c.stage = stage; c.note = note; c.search = null;
     $("leadDialog").close();
     renderHome(); renderLeads();
-    toast("Кандидат сохранён");
+    toast(interviewAt ? "Собеседование назначено" : "Кандидат сохранён");
   }
   button.disabled = false;
   button.textContent = "Сохранить";

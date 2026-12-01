@@ -125,7 +125,9 @@ export const uzPhrases = {
   // Папка прошедших тест на hr.superayiq.uz и «Удалить» в карточке кандидата (superayiq-5)
   "Тест на сайте": "Saytdagi test", "Сайт": "Sayt", "Кандидат удалён": "Nomzod o‘chirildi",
   "Удалить кандидата из CRM? Копия останется в архиве базы.": "Nomzod CRMdan o‘chirilsinmi? Nusxasi bazadagi arxivda qoladi.",
-  "Не удалось удалить. Проверьте права доступа.": "O‘chirib bo‘lmadi. Kirish huquqlarini tekshiring.",
+  // Дата собеседования в карточке кандидата → Google Календарь (polish-41)
+  "встреча попадёт в Google Календарь": "uchrashuv Google Kalendarga tushadi", "Собеседование назначено": "Suhbat belgilandi",
+  "Не удалось сохранить время собеседования. Проверьте права доступа.": "Suhbat vaqtini saqlab bo‘lmadi. Kirish huquqlarini tekshiring.",
   "Никого не нашли": "Hech kim topilmadi", "Измените поиск.": "Qidiruvni o‘zgartiring.",
   "Вакансии доступны только руководителю": "Vakansiyalar faqat rahbarga ochiq", "Вакансии доступны только руководителю.": "Vakansiyalar faqat rahbarga ochiq.",
   "Не удалось загрузить заявки. Обновите страницу.": "Arizalarni yuklab bo‘lmadi. Sahifani yangilang.",
