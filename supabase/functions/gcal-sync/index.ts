@@ -15,6 +15,10 @@
 // Заголовок x-selftest-dry: 1 — ничего не пишет ни в календарь, ни в базу; {"sample": true} в таком запросе
 // показывает событие для выдуманного кандидата (проверка без персональных данных).
 //
+// {"digest": true} — утренний список собеседований на сегодня в @teachnova_bot (cron hr-interview-digest, 9:00 Ташкент),
+// см. «Утренний список» ниже; с x-selftest-dry: 1 только показывает текст и получателей ({"sample": true} — выдуманные
+// кандидаты, {"now": "…"} — другой день). Список не зависит от ключа Google.
+//
 // Доступ к календарю — служебный аккаунт Google в проекте super-ayiq-crm: секрет GOOGLE_CALENDAR_SA = JSON-ключ целиком.
 // Владелец открывает ему свой календарь с правом «Внесение изменений в мероприятия». Какой календарь: секрет
 // GOOGLE_CALENDAR_ID, без него — основной календарь владельца CRM (его Google-адрес в crm_staff, role owner).
@@ -171,6 +175,12 @@ async function loadPerson(candidate: string): Promise<Person> {
   const vacancy = META_VACANCIES[String(data.meta_form_id ?? "")] ?? "";
   return { gone: false, rejected: false, changedAt: 0, name: String(data.full_name ?? "").trim(), phone: String(data.phone ?? "").trim(), vacancy, vacancyFull: vacancy, test: "" };
 }
+async function loadCalls(candidate: string): Promise<Call[]> {
+  const { data, error } = await db.from("hr_calls").select("id,result,next_at,note,created_by_name,created_at")
+    .eq("candidate", candidate).order("created_at", { ascending: false }).limit(50);
+  if (error) throw new Error("db hr_calls " + error.code);
+  return (data ?? []) as Call[];
+}
 // Какое собеседование должно стоять в календаре: идём от последнего звонка к первому.
 function currentInterview(calls: Call[]): { want: "event" | "none" | "keep"; call: Call | null } {
   for (const call of calls) {
@@ -210,10 +220,7 @@ const eventIdOf = (candidate: string, callId: number) => "crmhr" + candidate.rep
 // ---------- Сверка одного кандидата ----------
 async function reconcile(candidate: string, sa: Sa | null, dry: boolean): Promise<Row> {
   const person = await loadPerson(candidate);
-  const { data: calls, error: callsError } = await db.from("hr_calls").select("id,result,next_at,note,created_by_name,created_at")
-    .eq("candidate", candidate).order("created_at", { ascending: false }).limit(50);
-  if (callsError) throw new Error("db hr_calls " + callsError.code);
-  let { want, call } = currentInterview((calls ?? []) as Call[]);
+  let { want, call } = currentInterview(await loadCalls(candidate));
   // Полка «Отказ» отменяет встречу, только если её поставили позже звонка: после звонка «Пригласили на собеседование»
   // CRM сначала пишет звонок и лишь потом меняет полку, и функция может прочитать карточку ещё со старой полкой.
   const rejectedLater = person.rejected && (!call || person.changedAt > Date.parse(call.created_at));
@@ -272,6 +279,123 @@ async function noteError(candidate: string, message: string) {
   await db.from("gcal_events").update({ last_error: message.slice(0, 300), updated_at: new Date().toISOString() }).eq("candidate", candidate);
 }
 
+// ---------- Утренний список собеседований (с 2026-12-02) ----------
+// Просьба владельца: «утром в 9:00 каждый день в @teachnova_bot мне и Шохруху — сколько сегодня собеседований
+// и с кем; если нет — то нет». Кому: владельцы из tg_chatlar и одобренные Google-сотрудники CRM с разделом
+// «Вакансии» и привязанным Telegram (crm_staff.tg_chat_id; привязка — кнопка «🔗 Telegram’ini ulash» в боте).
+// Собеседований нет — сообщения нет. Какие собеседования — то же правило, что у календаря: последний значимый
+// звонок кандидата «Пригласили на собеседование» на сегодня; кандидат не удалён и не на полке «Отказ» после звонка.
+const TZ_OFFSET = 5 * 3600_000; // Ташкент — UTC+5, без летнего времени
+const UZ_MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentyabr", "oktyabr", "noyabr", "dekabr"];
+const UZ_DAYS = ["yakshanba", "dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba"];
+const UZ_LEVEL: Record<string, string> = { "подходит": "Mos keladi", "под вопросом": "Aniqlash kerak", "не подходит": "Mos kelmaydi" };
+type Meeting = { at: string; person: Person; call: Call };
+function tashkentDay(now: number) {
+  const local = new Date(now + TZ_OFFSET);
+  const start = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - TZ_OFFSET;
+  return { start, end: start + 86400_000, title: local.getUTCDate() + "-" + UZ_MONTHS[local.getUTCMonth()] + ", " + UZ_DAYS[local.getUTCDay()] };
+}
+const pad2 = (n: number) => String(n).padStart(2, "0");
+function hhmm(iso: string) {
+  const local = new Date(Date.parse(iso) + TZ_OFFSET);
+  return pad2(local.getUTCHours()) + ":" + pad2(local.getUTCMinutes());
+}
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// +998XXXXXXXXX слитно: такой номер Telegram сам делает ссылкой для звонка.
+function phoneText(raw: string) {
+  let digits = raw.replace(/\D/g, "");
+  if (digits.length === 9) digits = "998" + digits;
+  return /^998\d{9}$/.test(digits) ? "+" + digits : raw.trim();
+}
+// «Подходит · 92% (55 из 60)» → «Mos keladi · 92%».
+function testText(test: string) {
+  const m = test.match(/^\s*(Подходит|Под вопросом|Не подходит)\s*·\s*(\d+)%/i);
+  return m ? UZ_LEVEL[m[1].toLowerCase()] + " · " + m[2] + "%" : test;
+}
+async function todaysInterviews(start: number, end: number): Promise<Meeting[]> {
+  const { data, error } = await db.from("hr_calls").select("candidate").eq("result", "interview")
+    .gte("next_at", new Date(start).toISOString()).lt("next_at", new Date(end).toISOString()).limit(500);
+  if (error) throw new Error("db hr_calls " + error.code);
+  const out: Meeting[] = [];
+  for (const candidate of [...new Set((data ?? []).map((row) => String(row.candidate)))]) {
+    const { want, call } = currentInterview(await loadCalls(candidate));
+    if (want !== "event" || !call) continue;
+    const at = Date.parse(call.next_at as string);
+    if (!(at >= start && at < end)) continue; // перенесли на другой день
+    const person = await loadPerson(candidate);
+    if (person.gone || (person.rejected && person.changedAt > Date.parse(call.created_at))) continue;
+    out.push({ at: call.next_at as string, person, call });
+  }
+  return out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+function digestText(title: string, list: Meeting[]) {
+  const lines = ["📅 <b>Bugun " + list.length + " ta suhbat</b> — " + title];
+  for (const m of list) {
+    lines.push("", "🕐 <b>" + hhmm(m.at) + "</b> — <b>" + esc(m.person.name || "Nomzod") + "</b>");
+    if (m.person.vacancy) lines.push("💼 " + esc(m.person.vacancy));
+    if (m.person.phone) lines.push("📞 " + esc(phoneText(m.person.phone)));
+    if (m.person.test) lines.push("🌐 Sayt testi: " + esc(testText(m.person.test)));
+    if (m.call.note) lines.push("📝 " + esc(m.call.note.slice(0, 160)));
+  }
+  return lines.join("\n");
+}
+async function digestRecipients(): Promise<{ chat: number; name: string }[]> {
+  const out = new Map<number, string>();
+  const { data: owners, error } = await db.from("tg_chatlar").select("chat_id,ism").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+  if (error) throw new Error("db tg_chatlar " + error.code);
+  for (const row of owners ?? []) out.set(Number(row.chat_id), String(row.ism ?? "").trim());
+  const { data: staff, error: staffError } = await db.from("crm_staff").select("tg_chat_id,full_name,role,sections").eq("status", "approved").not("tg_chat_id", "is", null);
+  if (staffError) throw new Error("db crm_staff " + staffError.code);
+  for (const row of staff ?? []) {
+    const chat = Number(row.tg_chat_id);
+    if (chat && !out.has(chat) && (row.role === "owner" || (row.sections ?? []).includes("vacancies"))) out.set(chat, String(row.full_name ?? "").trim());
+  }
+  return [...out].map(([chat, name]) => ({ chat, name }));
+}
+async function telegram(method: string, payload: Row) {
+  const bot = Deno.env.get("TEACHNOVA_BOT_TOKEN") ?? "";
+  if (!bot) return { ok: false, error: "TEACHNOVA_BOT_TOKEN missing" };
+  const r = await fetch("https://api.telegram.org/bot" + bot + "/" + method, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  const data = await r.json().catch(() => ({}));
+  return { ok: !!data.ok, error: data.ok ? "" : String(data.description ?? r.status).slice(0, 160) };
+}
+function sampleMeetings(start: number): Meeting[] {
+  const person = (name: string, test: string): Person => ({ gone: false, rejected: false, changedAt: 0, name, phone: "+998000000000", vacancy: "Haydovchi-menejer", vacancyFull: "SUPER AYIQ | Haydovchi-menejer | hr.superayiq.uz", test });
+  const call = (id: number, hour: number, note: string | null): Call => ({ id, result: "interview", next_at: new Date(start + hour * 3600_000).toISOString(), note, created_by_name: "CRM", created_at: new Date(start).toISOString() });
+  return [
+    { at: new Date(start + 11 * 3600_000).toISOString(), person: person("Test Nomzod", "Подходит · 90% (54 из 60)"), call: call(1, 11, "hujjatlar bilan keladi") },
+    { at: new Date(start + 15.5 * 3600_000).toISOString(), person: person("Test Ikkinchi", ""), call: call(2, 15.5, null) },
+  ];
+}
+async function digest(dry: boolean, body: Row) {
+  const now = dry && body.now ? Date.parse(String(body.now)) : Date.now();
+  if (!now) return json({ ok: false, error: "now" }, 400);
+  const day = tashkentDay(now);
+  const list = dry && body.sample ? sampleMeetings(day.start) : await todaysInterviews(day.start, day.end);
+  if (!list.length) return json({ ok: true, dry, day: day.title, count: 0, sent: 0 }); // «если нет — то нет»
+  const text = digestText(day.title, list);
+  const recipients = await digestRecipients();
+  if (dry) {
+    // getChat ничего не отправляет: отвечает «chat not found», если человек ни разу не нажал Start в @teachnova_bot.
+    const to: Row[] = [];
+    for (const r of recipients) to.push({ name: r.name, reachable: (await telegram("getChat", { chat_id: r.chat })).ok });
+    return json({ ok: true, dry, day: day.title, count: list.length, to, text });
+  }
+  const results: Row[] = [];
+  for (const r of recipients) {
+    const res = await telegram("sendMessage", {
+      chat_id: r.chat, text, parse_mode: "HTML",
+      reply_markup: { inline_keyboard: [[{ text: "📊 CRM’da ochish", url: CRM_SITE }]] },
+    });
+    results.push({ name: r.name, ...res });
+  }
+  const failed = results.filter((r) => !r.ok);
+  if (failed.length) console.error("gcal-sync digest", JSON.stringify(failed));
+  return json({ ok: true, day: day.title, count: list.length, sent: results.length - failed.length, failed });
+}
+
 // Выдуманный кандидат для проверки вида события (x-selftest-dry + {"sample": true}).
 function sample() {
   const person: Person = { gone: false, rejected: false, changedAt: 0, name: "Test Nomzod", phone: "+998000000000", vacancy: "Haydovchi-menejer", vacancyFull: "SUPER AYIQ | Haydovchi-menejer | hr.superayiq.uz", test: "Подходит · 90% (54 из 60)" };
@@ -285,6 +409,14 @@ Deno.serve(async (req: Request) => {
   const dry = req.headers.get("x-selftest-dry") === "1";
   let body: Row = {};
   try { body = await req.json(); } catch { body = {}; }
+  if (body.digest) {
+    try {
+      return await digest(dry, body);
+    } catch (e) {
+      console.error("gcal-sync digest", String((e as Error).message));
+      return json({ ok: false, error: String((e as Error).message) }, 502);
+    }
+  }
   const sa = readSa();
   if (dry && body.sample) return json({ ok: true, dry: true, configured: !!sa, event: sample() });
   if (!sa && !dry) return json({ ok: false, error: "not_configured" });
