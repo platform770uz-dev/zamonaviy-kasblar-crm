@@ -139,7 +139,7 @@ const crmCors = (req: Request) => {
     "Vary": "Origin",
   };
 };
-type StaffRow = { email: string; full_name: string | null; status: string; role: string; notified_at: string | null };
+type StaffRow = { email: string; full_name: string | null; status: string; role: string; notified_at: string | null; sections?: string[] | null };
 const crmStaffWho = (r: { email: string; full_name: string | null }) => `👤 ${r.full_name || "—"}\n✉️ ${r.email}`;
 const crmAccessKb = (uid: string) => ({
   inline_keyboard: [
@@ -182,7 +182,7 @@ async function crmAccessDecision(cb: any, from: number, answer: (t?: string) => 
   const g = /^cg:(ok|no|own|own2|back):([0-9a-f-]{36})$/.exec(String(cb.data ?? ""));
   if (!g) return false;
   const [, action, uid] = g;
-  const { data } = await sb.from("crm_staff").select("email,full_name,status,role,notified_at").eq("user_id", uid).maybeSingle();
+  const { data } = await sb.from("crm_staff").select("email,full_name,status,role,notified_at,sections").eq("user_id", uid).maybeSingle();
   const staff = data as StaffRow | null;
   if (!staff) { await answer("Topilmadi"); return true; }
   if (action === "back") { await answer(); await card(`🔐 CRM’ga kirish so‘rovi (Google)\n${crmStaffWho(staff)}`, crmAccessKb(uid)); return true; }
@@ -199,7 +199,133 @@ async function crmAccessDecision(cb: any, from: number, answer: (t?: string) => 
   if (upd.error) { await answer("Xato, qayta urining"); return true; }
   const verdict = action === "no" ? "⛔ Rad etildi" : action === "own2" ? "👑 Egasi sifatida ruxsat berildi" : "✅ Ruxsat berildi (bo‘limlar: Lidlar, Skript)";
   await answer(action === "no" ? "Rad etildi" : "Ruxsat berildi");
-  await card(`${verdict}\n${crmStaffWho(staff)}\n\nO‘zgartirish: CRM → «Доступ».`);
+  const n = await crmStaffNotice(uid, "telegram", { status: staff.status, role: staff.role, sections: staff.sections ?? [] });
+  await card(`${verdict}\n${crmStaffWho(staff)}${n.delivery ? `\n\n${n.delivery}` : ""}\n\nO‘zgartirish: CRM → «Доступ».`, n.kb);
+  return true;
+}
+
+// Ruxsat o‘zgarganda xabar (rahbar qarori 2026-12-01: «har safar ruxsat o‘zgarganda»). Xodimning o‘ziga — agar uning
+// Telegram’i CRM akkauntiga ulangan bo‘lsa (crm_staff.tg_chat_id; rahbar «🔗 Telegram’ini ulash» tugmasi bilan ulaydi),
+// egalarga — eslatma, agar o‘zgarish CRM → «Доступ» dan bo‘lsa. «Доступ» da har bir belgi darhol saqlanadi, shuning uchun
+// crm_staff_update xabarni 40 soniyaga navbatga qo‘yadi (notice_before / notice_due_at), pg_cron «crm-staff-notice» har
+// daqiqada ?crm_staff_notice=1 ni chaqiradi — ketma-ket o‘zgarishlar bitta xabarga yig‘iladi. Telegram tugmasi bilan
+// o‘zgarganda xabar darhol ketadi, natijani rahbar kartochkada ko‘radi.
+type StaffFull = StaffRow & { tg_chat_id: number | null };
+type StaffBefore = { status?: string; role?: string; sections?: string[] };
+type NoticeResult = {
+  ok: boolean; error?: string; skipped?: string; linked?: boolean; staff_sent?: boolean; staff_error?: string;
+  owners_sent?: number; delivery?: string; kb?: unknown;
+};
+const CRM_SECTION_UZ: Record<string, string> = {
+  dashboard: "Dashboard", leads: "Lidlar", script: "Skript", vacancies: "Vakansiyalar", archive: "Arxiv",
+  tabs: "Jadvallar", money: "Tushumlar", students: "O‘quvchilar", operators: "Operatorlar",
+};
+const crmSectionsText = (list: string[]) => CRM_ALL_SECTIONS.every((x) => list.includes(x))
+  ? "hamma bo‘limlar (to‘liq ruxsat)"
+  : CRM_ALL_SECTIONS.filter((x) => list.includes(x)).map((x) => CRM_SECTION_UZ[x]).join(", ") || "—";
+const crmVerdict = (s: StaffFull) => s.status === "blocked" ? "⛔ kirish yopilgan" : s.status === "pending" ? "⏳ kutmoqda"
+  : s.role === "owner" ? "👑 egasi" : `✅ ${crmSectionsText(s.sections ?? [])}`;
+const crmLinkable = (s: StaffFull) => s.status === "approved" && s.role === "staff";
+const crmLinkKb = (uid: string, linked: boolean) => ({
+  inline_keyboard: [[{ text: linked ? "🔗 Telegram’ini almashtirish" : "🔗 Telegram’ini ulash", callback_data: `cl:${uid}` }]],
+});
+async function crmStaffRow(uid: string): Promise<StaffFull | null> {
+  const { data } = await sb.from("crm_staff").select("email,full_name,status,role,notified_at,sections,tg_chat_id").eq("user_id", uid).maybeSingle();
+  return data as StaffFull | null;
+}
+function crmStaffText(s: StaffFull, before: StaffBefore) {
+  if (s.status === "blocked") return "⛔ CRM’ga kirishingiz yopildi.";
+  if (s.status !== "approved") return "";
+  const head = s.role === "owner" ? "👑 Siz CRM’da egasi bo‘ldingiz: hamma bo‘limlar va xodimlarga ruxsat berish."
+    : `${before.status === "approved" ? "🔄 CRM’dagi ruxsatingiz o‘zgardi." : "✅ Sizga CRM’da ruxsat berildi."}\nBo‘limlar: ${crmSectionsText(s.sections ?? [])}.`;
+  return `${head}\n\nKirish: crm.superayiq.uz — Google akkaunt orqali. Sahifa ochiq bo‘lsa, yangilang.`;
+}
+async function crmStaffSend(s: StaffFull, text: string) {
+  if (!text || !s.tg_chat_id) return { sent: false, error: "" };
+  const r = await send(Number(s.tg_chat_id), text, s.status === "approved" ? crmButton : undefined);
+  return { sent: r?.ok === true, error: r?.ok ? "" : String(r?.description ?? "").slice(0, 160) };
+}
+const crmDelivery = (s: StaffFull, text: string, sent: boolean) =>
+  !text ? ""
+  : s.tg_chat_id ? (sent ? "📨 Xodimga Telegram’da xabar yuborildi." : "⚠️ Xodimga xabar yetmadi: u @teachnova_bot’da «Start» bosmagan bo‘lishi mumkin.")
+  : crmLinkable(s) ? "Xodimning Telegram’i ulanmagan — unga xabar bormadi. Ulash uchun pastdagi tugmani bosing." : "";
+
+async function crmStaffNotice(uid: string, via: "crm" | "telegram", before: StaffBefore): Promise<NoticeResult> {
+  const s = await crmStaffRow(uid);
+  if (!s) return { ok: false, error: "not_found" };
+  const list = Array.isArray(s.sections) ? s.sections : [];
+  const was = Array.isArray(before.sections) ? before.sections : null;
+  const sameSections = !!was && was.length === list.length && list.every((x) => was.includes(x));
+  if (before.status === s.status && before.role === s.role && (!crmLinkable(s) || sameSections)) return { ok: true, skipped: "no_change" };
+  const text = crmStaffText(s, before);
+  const { sent, error } = await crmStaffSend(s, text);
+  const delivery = crmDelivery(s, text, sent);
+  const kb = crmLinkable(s) ? crmLinkKb(uid, !!s.tg_chat_id) : undefined;
+  let owners = 0;
+  if (via === "crm") {
+    const { data: rows } = await sb.from("tg_chatlar").select("chat_id").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+    for (const o of rows ?? []) {
+      if (s.tg_chat_id && Number(o.chat_id) === Number(s.tg_chat_id)) continue;
+      const r = await send(Number(o.chat_id), `🔐 CRM ruxsati o‘zgardi\n${crmStaffWho(s)}\nRuxsat: ${crmVerdict(s)}${delivery ? `\n\n${delivery}` : ""}`, kb);
+      if (r?.ok) owners++;
+    }
+  }
+  return { ok: true, linked: !!s.tg_chat_id, staff_sent: sent, staff_error: error || undefined, owners_sent: owners, delivery, kb };
+}
+const noticeJson = (r: NoticeResult) => ({
+  ok: r.ok, error: r.error, skipped: r.skipped, linked: r.linked, staff_sent: r.staff_sent, staff_error: r.staff_error, owners_sent: r.owners_sent,
+});
+
+// Navbatdagi xabarlar (pg_cron). Olishda notice_due_at solishtiriladi: shu orada yana o‘zgargan bo‘lsa, keyingi daqiqada ketadi.
+async function crmStaffNoticesDue() {
+  const { data: due } = await sb.from("crm_staff").select("user_id,notice_before,notice_due_at").lte("notice_due_at", new Date().toISOString()).limit(20);
+  const items: Record<string, unknown>[] = [];
+  for (const r of due ?? []) {
+    const { data: took } = await sb.from("crm_staff").update({ notice_before: null, notice_due_at: null })
+      .eq("user_id", r.user_id).eq("notice_due_at", r.notice_due_at).select("user_id");
+    if (!took?.length) continue;
+    const before = r.notice_before && typeof r.notice_before === "object" ? r.notice_before as StaffBefore : {};
+    items.push({ user_id: r.user_id, ...noticeJson(await crmStaffNotice(String(r.user_id), "crm", before)) });
+  }
+  return { ok: true, items };
+}
+
+// «🔗 Telegram’ini ulash»: rahbar xodimning Google akkaunti qaysi bot foydalanuvchisiga tegishli ekanini tanlaydi
+// (ro‘yxat — tasdiqlangan, bloklanmagan tg_chatlar). Ulangach, xodimga hozirgi ruxsati haqida xabar boradi.
+async function crmLinkDecision(cb: any, answer: (t?: string) => Promise<any>, card: (t: string, kb?: unknown) => Promise<any>) {
+  const data = String(cb.data ?? "");
+  const m = /^(cl|cx):([0-9a-f-]{36})$/.exec(data) ?? /^(cs):([0-9a-f-]{36}):(\d{1,15})$/.exec(data);
+  if (!m) return false;
+  const [, action, uid] = m;
+  const s = await crmStaffRow(uid);
+  if (!s) { await answer("Topilmadi"); return true; }
+  if (action === "cl") {
+    const { data: chats } = await sb.from("tg_chatlar").select("chat_id,ism,username").eq("tasdiqlangan", true).eq("bloklangan", false)
+      .order("rol").order("ism").limit(40);
+    const rows = (chats ?? []).map((c: any) => [{
+      text: `${Number(c.chat_id) === Number(s.tg_chat_id) ? "✓ " : ""}${c.ism || "—"}${c.username ? ` (@${c.username})` : ""}`.slice(0, 60),
+      callback_data: `cs:${uid}:${c.chat_id}`,
+    }]);
+    await answer();
+    await card(`🔗 Bu xodim Telegram’da kim?\n${crmStaffWho(s)}\n\nTanlangan odamga CRM ruxsati o‘zgarganda @teachnova_bot xabar yuboradi.`,
+      { inline_keyboard: [...rows, [{ text: "Bekor qilish", callback_data: `cx:${uid}` }]] });
+    return true;
+  }
+  if (action === "cx") {
+    await answer("Bekor qilindi");
+    await card(`🔐 CRM ruxsati\n${crmStaffWho(s)}\nRuxsat: ${crmVerdict(s)}`, crmLinkable(s) ? crmLinkKb(uid, !!s.tg_chat_id) : undefined);
+    return true;
+  }
+  const person = await getPerson(Number(m[3]));
+  if (!person || !isActive(person)) { await answer("Topilmadi"); return true; }
+  const upd = await sb.from("crm_staff").update({ tg_chat_id: person.chat_id }).eq("user_id", uid);
+  if (upd.error) { await answer("Xato, qayta urining"); return true; }
+  const linked: StaffFull = { ...s, tg_chat_id: person.chat_id };
+  const text = crmLinkable(linked) ? crmStaffText(linked, {}) : "";
+  const { sent } = await crmStaffSend(linked, text);
+  await answer("Ulandi");
+  await card(`🔗 Telegram ulandi: ${person.ism || "—"}${person.username ? ` (@${person.username})` : ""}\n${crmStaffWho(s)}\nRuxsat: ${crmVerdict(s)}`
+    + (text ? `\n\n${crmDelivery(linked, text, sent)}` : ""), crmLinkKb(uid, true));
   return true;
 }
 
@@ -233,6 +359,7 @@ async function onCallback(cb: any) {
       ? tg("editMessageText", { chat_id: cb.message.chat.id, message_id: cb.message.message_id, text, ...(kb ? { reply_markup: kb } : {}) })
       : Promise.resolve(null);
   if (await crmAccessDecision(cb, from, answer, card)) return;
+  if (await crmLinkDecision(cb, answer, card)) return;
 
   // O‘chirish: avval tasdiq, keyin yozuv butunlay o‘chadi. Faqat admin yozuvlari — rahbar o‘zini o‘chira olmaydi.
   const d = /^(del|delok|delno):(\d{1,15})$/.exec(String(cb.data ?? ""));
@@ -760,6 +887,16 @@ Deno.serve(async (req: Request) => {
     if (!await isInternal(req)) return json({ error: "unauthorized" }, 401);
     const body = await req.json().catch(() => ({}));
     return json(await callResult(String(body?.record_id ?? "")));
+  }
+  if (new URL(req.url).searchParams.get("crm_staff_notice") === "1") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!token) return json({ error: "not_configured" }, 503);
+    if (!await isInternal(req)) return json({ error: "unauthorized" }, 401);
+    const body = await req.json().catch(() => ({}));
+    if (!body?.user_id) return json(await crmStaffNoticesDue());
+    const uid = String(body.user_id);
+    if (!/^[0-9a-f-]{36}$/i.test(uid)) return json({ error: "bad_user" }, 400);
+    return json(noticeJson(await crmStaffNotice(uid, "crm", {})));
   }
   if (new URL(req.url).searchParams.get("remind") === "1") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
