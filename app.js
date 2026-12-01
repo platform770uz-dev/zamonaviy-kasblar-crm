@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-41";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-42";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -733,9 +733,9 @@ function openLead(c) {
     '<h3 class="hr-dialog-section">Ответы анкеты</h3><div class="hr-answers">' + (answers || '<p class="subtle">Ответов нет</p>') + "</div>";
   $("leadStatus").value = c.stage;
   const upcoming = hrUpcomingInterview(c);
-  $("leadInterviewAt").value = upcoming ? tashkentInputValue(new Date(upcoming.next_at)) : "";
-  $("leadInterviewAt").min = tashkentInputValue(new Date());
-  hrToggleInterviewBox();
+  const interviewAt = $("leadInterviewAt");
+  interviewAt.value = interviewAt.dataset.was = upcoming ? tashkentInputValue(new Date(upcoming.next_at)) : "";
+  interviewAt.min = tashkentInputValue(new Date());
   $("leadNote").value = c.note;
   const call = $("leadCall");
   if (c.phone) {
@@ -752,20 +752,33 @@ function openLead(c) {
   if (!$("leadDialog").open) $("leadDialog").showModal(); // после записи звонка карточка перерисовывается открытой
 }
 // Дата собеседования прямо в карточке (просьба владельца 2026-12-01: «поговорил по телефону — а даты нет»).
-// Поле видно, когда выбран этап «Собеседование»; время пишется звонком «Пригласили на собеседование» (hr_calls),
+// Поле видно при любом этапе (сначала оно появлялось только при «Собеседовании», и владелец его не нашёл);
+// выбор времени сам ставит этап «Собеседование». Время пишется звонком «Пригласили на собеседование» (hr_calls),
 // как из «Записать звонок», поэтому встреча уходит в Google Календарь владельца (функция gcal-sync).
 // Ближайшее собеседование — как в gcal-sync: идём от последнего звонка, отказного вида или «Принят» — собеседования нет.
+// Этап «Отказ» у записи вкладки снимает событие (gcal-sync), поэтому у такого кандидата поле пустое;
+// у старого пути (meta_admin_leads) отказ событие не снимает.
 function hrUpcomingInterview(c) {
+  if (c.stage === "rejected" && c.source !== "meta") return null;
   for (const call of hrCallsOf(c)) {
     if (call.result === "interview" && call.next_at) return Date.parse(call.next_at) > Date.now() - 2 * 3600000 ? call : null;
     if (["refused", "not_fit", "wrong_number", "no_show", "hired"].includes(call.result)) return null;
   }
   return null;
 }
-function hrToggleInterviewBox() {
-  $("leadInterviewBox").classList.toggle("hidden", $("leadStatus").value !== "interview");
+function hrInterviewPicked() {
+  const at = $("leadInterviewAt");
+  if (at.value && at.value !== at.dataset.was) $("leadStatus").value = "interview";
+  showMessage("leadDialogMessage", "", "");
 }
-$("leadStatus").addEventListener("change", () => { hrToggleInterviewBox(); showMessage("leadDialogMessage", "", ""); });
+$("leadInterviewAt").addEventListener("input", hrInterviewPicked);
+$("leadInterviewAt").addEventListener("change", hrInterviewPicked);
+// Новое время сохраняется только с этапом «Собеседование»: при другом этапе поле возвращает уже назначенное.
+$("leadStatus").addEventListener("change", () => {
+  const at = $("leadInterviewAt");
+  if ($("leadStatus").value !== "interview" || !at.value) at.value = at.dataset.was || "";
+  showMessage("leadDialogMessage", "", "");
+});
 // Этап и заметка пишутся туда, откуда пришёл кандидат: meta_admin_leads или запись вкладки «Вакансии Facebook»
 // (этап — в «Holat» по-узбекски, заметка — в «Заметка»).
 $("saveLead").onclick = async () => {
