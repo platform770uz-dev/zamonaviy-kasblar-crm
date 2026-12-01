@@ -1230,3 +1230,16 @@ h1,h2,h3{color:var(--navy)}
 .money-row-del{min-height:30px;padding:0 10px;border:1px solid #f1d7d7;border-radius:8px;background:#fff;color:#b42318;font:inherit;font-size:12px;font-weight:700;cursor:pointer}
 .money-row-del:hover{background:#fff5f4}
 .money-cancel-what{margin:4px 0 0;font-size:13px;overflow-wrap:anywhere}
+
+/* ---------- superayiq-5: в папке вакансии заявки с сайта hr.superayiq.uz — отдельной колонкой рядом с лид-формой (2026-12-01) ---------- */
+.hr-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.hr-column{min-width:0;padding:14px 14px 4px;border:1px solid var(--line);border-radius:14px;background:#fbfcfe}
+.hr-column[data-column="site"]{border-color:#c9daf8;background:#f3f7ff}
+.hr-column-title{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0 0 10px;color:var(--navy);font-size:15px;font-weight:720;line-height:1.3}
+.hr-column-icon{width:28px;height:28px;display:grid;place-items:center;border-radius:8px;background:var(--soft);font-size:15px;line-height:1}
+.hr-column[data-column="site"] .hr-column-icon{background:#fff}
+.hr-column-note{color:var(--muted);font-size:12px;font-weight:600}
+.hr-column-count{margin-left:auto;min-width:26px;padding:2px 9px;border-radius:999px;background:var(--navy);color:#fff;font-size:12px;text-align:center;font-variant-numeric:tabular-nums}
+.hr-column .hr-shelf{border-top-color:#e6ecf6}
+@media(max-width:1180px){.hr-columns{grid-template-columns:1fr}}
+@media(max-width:640px){.hr-columns{gap:12px}.hr-column{padding:12px 10px 2px;border-radius:12px}}
