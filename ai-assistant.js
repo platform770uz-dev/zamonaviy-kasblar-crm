@@ -5,13 +5,17 @@
 // «Ученики блогинг-курса». В базу ничего не пишется, пока владелец не нажмёт «Подтвердить». Разговор хранится в базе
 // (crm_ai_threads, crm_ai_messages), «Новый чат» начинает новый. Тексты — по-русски; по-узбекски их переводит
 // наблюдатель из uz-phrases.js (строки добавлены в uzPhrases и uzPatterns).
+// Квитанции (с 2026-12-06, просьба владельца «хотел скачать эту квитанцию»): на «найди / скачай квитанцию» помощник
+// показывает её карточкой, а у выписанной после «Подтвердить» — те же кнопки «PNG» и «PDF». Картинку страница рисует
+// так же, как Kvitansiya (yba-kvitansiya): та же разметка и вид, QR на страницу проверки, html2canvas, PDF — A5 через
+// jsPDF; реквизиты исполнителя и подпись внизу берутся из config.js Kvitansiya, библиотеки грузятся при первом нажатии.
 const config = window.SUPABASE_CONFIG || {};
 const endpoint = String(config.url || "").replace(/\/$/, "");
 const authStorageKey = "sb-uzivivmrixstxjvzkksz-auth-token";
 const MAX_IMAGES = 4;
 const MAX_SIDE = 1568;
 
-const ui = { owner: false, checkedToken: "", loaded: false, loading: false, busy: false, threadId: null, messages: [], actions: new Map(), pending: [] };
+const ui = { owner: false, checkedToken: "", loaded: false, loading: false, busy: false, threadId: null, messages: [], actions: new Map(), receipts: new Map(), pending: [] };
 let fab = null;
 let panel = null;
 
@@ -150,6 +154,10 @@ function build() {
     if (confirmButton) { decide(confirmButton.dataset.aiConfirm, "confirm", confirmButton); return; }
     const cancelButton = event.target.closest("[data-ai-cancel]");
     if (cancelButton) { decide(cancelButton.dataset.aiCancel, "cancel", cancelButton); return; }
+    const png = event.target.closest("[data-ai-png]");
+    if (png) { downloadReceipt(Number(png.dataset.aiPng), "png", png); return; }
+    const pdf = event.target.closest("[data-ai-pdf]");
+    if (pdf) { downloadReceipt(Number(pdf.dataset.aiPdf), "pdf", pdf); return; }
     const example = event.target.closest("[data-ai-example]");
     if (example) { input.value = example.textContent; grow(); input.focus(); }
   });
@@ -182,8 +190,9 @@ async function loadState() {
   try {
     const data = await call("state");
     ui.threadId = data.thread_id || null;
-    ui.messages = (data.messages || []).map((m) => ({ role: m.role, text: m.text, images: m.images || 0, actions: m.actions || [] }));
+    ui.messages = (data.messages || []).map((m) => ({ role: m.role, text: m.text, images: m.images || 0, actions: m.actions || [], receipts: m.receipts || [] }));
     ui.actions = new Map((data.actions || []).map((a) => [a.id, a]));
+    ui.receipts = new Map((data.receipts || []).map((r) => [r.number, r]));
     ui.loaded = true;
   } catch (error) {
     ui.messages = [{ role: "error", text: requestErrors[error.message] || "Нет связи с CRM. Проверьте интернет и попробуйте ещё раз." }];
@@ -199,6 +208,7 @@ async function newChat() {
   ui.threadId = null;
   ui.messages = [];
   ui.actions = new Map();
+  ui.receipts = new Map();
   ui.loaded = true;
   render();
   panel.querySelector("#aiInput").focus();
@@ -221,7 +231,8 @@ async function submit() {
     const data = await call("send", { thread_id: ui.threadId, text, images: images.map((img) => ({ media_type: img.type, data: img.data })) });
     ui.threadId = data.thread_id || ui.threadId;
     for (const action of data.actions || []) ui.actions.set(action.id, action);
-    ui.messages.push({ role: "assistant", text: data.reply?.text || "", actions: data.reply?.actions || [] });
+    for (const receipt of data.receipts || []) ui.receipts.set(receipt.number, receipt);
+    ui.messages.push({ role: "assistant", text: data.reply?.text || "", actions: data.reply?.actions || [], receipts: data.reply?.receipts || [] });
   } catch (error) {
     ui.messages.push({ role: "error", text: requestErrors[error.message] || "Нет связи с CRM. Проверьте интернет и попробуйте ещё раз." });
   } finally {
@@ -315,7 +326,8 @@ function actionNode(action) {
       + '<button class="button secondary" type="button" data-ai-cancel="' + esc(action.id) + '">Отмена</button></div>';
   } else if (status === "done" && action.result) {
     foot = '<div class="ai-done"><span>Квитанция №' + esc(action.result.number) + " выписана</span>"
-      + (action.result.url ? '<a href="' + esc(action.result.url) + '" target="_blank" rel="noopener">Открыть квитанцию</a>' : "") + "</div>";
+      + (action.result.url ? '<a href="' + esc(action.result.url) + '" target="_blank" rel="noopener">Открыть квитанцию</a>' : "") + "</div>"
+      + downloadButtons(action.result.number);
   } else if (action.error && errorNames[action.error]) {
     foot = '<div class="ai-note">' + esc(errorNames[action.error]) + "</div>";
   }
@@ -326,6 +338,143 @@ function actionNode(action) {
       : (action.student ? "" : '<div class="ai-note">Без карточки ученика — только квитанция</div>'))
     + foot;
   return node;
+}
+
+function downloadButtons(number) {
+  return '<div class="ai-receipt-buttons"><button class="button secondary" type="button" data-ai-png="' + esc(number) + '" title="Скачать PNG">PNG</button>'
+    + '<button class="button secondary" type="button" data-ai-pdf="' + esc(number) + '" title="Скачать PDF">PDF</button></div>';
+}
+
+function receiptNode(r) {
+  const node = document.createElement("div");
+  const cancelled = r.status === "cancelled";
+  node.className = "ai-action ai-receipt " + (cancelled ? "cancelled" : "done");
+  const rows = [
+    ["Кто платил", r.payer_name],
+    ["За кого", r.child_name],
+    ["За что", r.purpose],
+    ["Способ", methodNames[r.method] || r.method],
+    ["Когда", r.paid_text],
+  ].filter(([, value]) => value);
+  node.innerHTML = '<div class="ai-action-head"><b>Квитанция №' + esc(r.number) + '</b><span class="ai-badge">' + (cancelled ? "Отменена" : "Записано") + "</span></div>"
+    + '<div class="ai-amount">' + esc(money(r.amount)) + "</div>"
+    + '<dl class="ai-rows">' + rows.map(([label, value]) => "<dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd>").join("") + "</dl>"
+    + (r.link ? '<div class="ai-done"><a href="' + esc(r.link) + '" target="_blank" rel="noopener">Открыть квитанцию</a></div>' : "")
+    + downloadButtons(r.number);
+  return node;
+}
+
+// ---------- PNG и PDF квитанции: как в Kvitansiya ----------
+const KV_BASE = "https://platform770uz-dev.github.io/yba-kvitansiya/";
+const KV_LIBS = {
+  html2canvas: "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js",
+  jspdf: "https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js",
+  qr: KV_BASE + "vendor/qrcode.min.js?v=20261023",
+  config: KV_BASE + "config.js",
+};
+const scriptLoads = {};
+function loadScript(src) {
+  scriptLoads[src] ||= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => { delete scriptLoads[src]; reject(new Error("script")); };
+    document.head.append(script);
+  });
+  return scriptLoads[src];
+}
+// Сумма прописью — как amount.js в Kvitansiya.
+const kvOnes = ["", "bir", "ikki", "uch", "toʻrt", "besh", "olti", "yetti", "sakkiz", "toʻqqiz"];
+const kvTeens = ["oʻn", "oʻn bir", "oʻn ikki", "oʻn uch", "oʻn toʻrt", "oʻn besh", "oʻn olti", "oʻn yetti", "oʻn sakkiz", "oʻn toʻqqiz"];
+const kvTens = ["", "", "yigirma", "oʻttiz", "qirq", "ellik", "oltmish", "yetmish", "sakson", "toʻqson"];
+function kvGroup(n) {
+  const words = [];
+  const h = Math.floor(n / 100), rest = n % 100;
+  if (h) words.push(kvOnes[h], "yuz");
+  if (rest >= 10 && rest < 20) words.push(kvTeens[rest - 10]);
+  else { const t = Math.floor(rest / 10), u = rest % 10; if (t) words.push(kvTens[t]); if (u) words.push(kvOnes[u]); }
+  return words.join(" ");
+}
+function kvSpell(value) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 999999999) return "";
+  const m = Math.floor(n / 1000000), th = Math.floor(n / 1000) % 1000, rest = n % 1000, words = [];
+  if (m) words.push(kvGroup(m), "million");
+  if (th) words.push(kvGroup(th), "ming");
+  if (rest) words.push(kvGroup(rest));
+  return words.join(" ") + " soʻm";
+}
+const kvMoney = (n) => new Intl.NumberFormat("uz-UZ").format(Number(n || 0));
+const kvStamp = (d) => new Intl.DateTimeFormat("uz-UZ", { timeZone: "Asia/Tashkent", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(d));
+
+async function renderReceipt(r) {
+  const cfg = window.KV_CONFIG || {};
+  const line = (label, value) => value ? "<div><small>" + esc(label) + "</small><strong>" + esc(value) + "</strong></div>" : "";
+  const host = document.createElement("div");
+  host.className = "ai-kv-host";
+  host.setAttribute("aria-hidden", "true");
+  host.innerHTML = '<div class="ai-kv">'
+    + '<div class="kv-brand"><div class="kv-brand-left"><span class="kv-mark">YB</span><div><strong>YOSH BLOGERLAR AKADEMIYASI</strong><small>Toʻlov kvitansiyasi</small></div></div><span class="kv-doc">YBA · KASSA</span></div>'
+    + (r.status === "cancelled" ? '<div class="kv-stamp">BEKOR QILINGAN</div>' : "")
+    + '<div class="kv-num"><div><small>Kvitansiya raqami</small><strong>№ ' + esc(String(r.number).padStart(6, "0")) + "</strong></div><div><small>Sana va vaqt</small><strong>" + esc(kvStamp(r.paid_at)) + "</strong></div></div>"
+    + '<div class="kv-lines">' + line("Ijrochi", cfg.providerName) + line("STIR", cfg.stir) + line("Telefon", cfg.providerPhone) + "</div>"
+    + '<div class="kv-title">TOʻLOV MAʼLUMOTLARI</div>'
+    + '<div class="kv-lines">' + line("Toʻlovchi", r.payer_name) + line("Bola", r.child_name)
+    + line("Maqsad", r.purpose === "Boshqa" ? r.purpose_other : r.purpose) + line("Toʻlov usuli", r.method) + line("Shartnoma №", r.contract_no) + "</div>"
+    + '<div class="kv-amount"><small>Qabul qilingan summa</small><strong>' + esc(kvMoney(r.amount)) + " soʻm</strong><p>" + esc(kvSpell(r.amount)) + "</p></div>"
+    + '<p class="kv-by">Qabul qildi: <strong>' + esc(r.received_by || "—") + "</strong></p>"
+    + '<div class="kv-qr"><div class="kv-qr-code"></div><div><strong>Elektron tekshiruv</strong><p>Haqiqiyligini tekshirish uchun skanerlang.</p></div></div>'
+    + '<p class="kv-foot">' + esc(cfg.receiptFooter || "") + "</p></div>";
+  document.body.append(host);
+  try {
+    const link = new URL("v.html", cfg.pagesUrl || KV_BASE);
+    link.searchParams.set("c", r.code);
+    const qr = host.querySelector(".kv-qr-code");
+    new window.QRCode(qr, { text: link.href, width: 300, height: 300, colorDark: "#111827", colorLight: "#FFFFFF", correctLevel: window.QRCode.CorrectLevel.H });
+    const canvas = qr.querySelector("canvas");
+    if (canvas) { canvas.style.display = "block"; qr.querySelector("img")?.remove(); }
+    return await window.html2canvas(host.querySelector(".ai-kv"), { scale: 3, backgroundColor: "#ffffff", useCORS: true, logging: false });
+  } finally {
+    host.remove();
+  }
+}
+
+async function downloadReceipt(number, kind, button) {
+  if (!Number.isInteger(number) || button.disabled) return;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const [data] = await Promise.all([
+      call("receipt", { number }),
+      loadScript(KV_LIBS.html2canvas),
+      loadScript(KV_LIBS.qr),
+      loadScript(KV_LIBS.config).catch(() => null),
+      kind === "pdf" ? loadScript(KV_LIBS.jspdf) : null,
+    ]);
+    const canvas = await renderReceipt(data.receipt);
+    const name = "kvitansiya-" + String(number).padStart(6, "0");
+    if (kind === "pdf") {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
+      const pw = 105, ph = 148, scale = Math.min(pw / canvas.width, ph / canvas.height), w = canvas.width * scale, h = canvas.height * scale;
+      // Сжатие FAST: без него jsPDF кладёт картинку несжатой, и PDF одной квитанции весит ~11 МБ.
+      doc.addImage(canvas.toDataURL("image/png"), "PNG", (pw - w) / 2, (ph - h) / 2, w, h, undefined, "FAST");
+      doc.save(name + ".pdf");
+    } else {
+      const a = document.createElement("a");
+      a.href = canvas.toDataURL("image/png");
+      a.download = name + ".png";
+      document.body.append(a);
+      a.click();
+      a.remove();
+    }
+  } catch {
+    flash("Не получилось скачать квитанцию. Попробуйте ещё раз.");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
 }
 
 function messageNode(message) {
@@ -372,6 +521,10 @@ function render() {
       const action = ui.actions.get(id);
       if (action && !shown.has(id)) { shown.add(id); log.append(actionNode(action)); }
     }
+    for (const number of message.receipts || []) {
+      const receipt = ui.receipts.get(number);
+      if (receipt) log.append(receiptNode(receipt));
+    }
   }
   // Предложения, которые не попали ни в один ответ (ответ ИИ оборвался), — внизу, чтобы их можно было решить.
   for (const action of ui.actions.values()) if (!shown.has(action.id) && action.status === "proposed") log.append(actionNode(action));
@@ -390,6 +543,7 @@ function reset() {
   ui.threadId = null;
   ui.messages = [];
   ui.actions = new Map();
+  ui.receipts = new Map();
   ui.pending = [];
   if (panel) renderShots();
 }

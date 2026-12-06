@@ -417,6 +417,9 @@ export const uzPhrases = {
   "Эту картинку не получилось прочитать. Попробуйте другой скриншот.": "Bu rasmni o‘qib bo‘lmadi. Boshqa skrinshot bilan urinib ko‘ring.",
   "Войдите в CRM заново.": "CRM’ga qaytadan kiring.", "Нет связи с CRM. Проверьте интернет и попробуйте ещё раз.": "CRM bilan aloqa yo‘q. Internetni tekshirib, qayta urinib ko‘ring.",
   "Нет связи с CRM. Попробуйте ещё раз.": "CRM bilan aloqa yo‘q. Qayta urinib ko‘ring.",
+  // Квитанции в чате помощника: «PNG» и «PDF» (2026-12-06)
+  "Скачать PNG": "PNG yuklab olish", "Скачать PDF": "PDF yuklab olish", "Отменена": "Bekor qilingan",
+  "Не получилось скачать квитанцию. Попробуйте ещё раз.": "Kvitansiyani yuklab bo‘lmadi. Qayta urinib ko‘ring.",
 };
 
 export const uzPatterns = [
@@ -475,6 +478,7 @@ export const uzPatterns = [
   [/^Сегодня консультация · (.+)$/, "Bugun konsultatsiya · $1"],
   [/^Приход не отмечен · (.+)$/, "Kelgani belgilanmagan · $1"],
   [/^Квитанция №(\d+) выписана$/, "Kvitansiya №$1 yozildi"],
+  [/^Квитанция №(\d+)$/, "Kvitansiya №$1"],
 ];
 
 const ATTRS = ["placeholder", "aria-label", "title"];
