@@ -420,6 +420,15 @@ export const uzPhrases = {
   // Квитанции в чате помощника: «PNG» и «PDF» (2026-12-06)
   "Скачать PNG": "PNG yuklab olish", "Скачать PDF": "PDF yuklab olish", "Отменена": "Bekor qilingan",
   "Не получилось скачать квитанцию. Попробуйте ещё раз.": "Kvitansiyani yuklab bo‘lmadi. Qayta urinib ko‘ring.",
+  // «Отправить родителю» — квитанция в личку через @SuperIntellektBot (2026-12-06)
+  "Отправить родителю": "Ota-onaga yuborish", "✅ Отправлено родителю": "✅ Ota-onaga yuborildi",
+  "Родителя нет в боте —": "Ota-ona botda yo‘q —", "ссылка-приглашение": "taklif havolasi", "В квитанции нет телефона": "Kvitansiyada telefon yo‘q",
+  "Не дошло: родитель остановил бота.": "Yetib bormadi: ota-ona botni to‘xtatgan.",
+  "Родителя нет в @SuperIntellektBot. Отправьте ему ссылку — после Start и номера квитанции будут приходить:": "Ota-ona @SuperIntellektBot’da yo‘q. Unga havolani yuboring — Start va raqamdan keyin kvitansiyalar keladi:",
+  "В квитанции нет телефона — не знаю, кому отправить.": "Kvitansiyada telefon yo‘q — kimga yuborishni bilmayman.",
+  "Квитанция отменена — отправлять нельзя.": "Kvitansiya bekor qilingan — yuborib bo‘lmaydi.",
+  "Бот родителей не настроен: нет SIK_LITE_BOT_TOKEN.": "Ota-onalar boti sozlanmagan: SIK_LITE_BOT_TOKEN yo‘q.",
+  "Не получилось отправить квитанцию родителю. Попробуйте ещё раз.": "Kvitansiyani ota-onaga yuborib bo‘lmadi. Qayta urinib ko‘ring.",
 };
 
 export const uzPatterns = [

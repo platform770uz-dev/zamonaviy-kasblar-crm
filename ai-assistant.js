@@ -9,13 +9,16 @@
 // показывает её карточкой, а у выписанной после «Подтвердить» — те же кнопки «PNG» и «PDF». Картинку страница рисует
 // так же, как Kvitansiya (yba-kvitansiya): та же разметка и вид, QR на страницу проверки, html2canvas, PDF — A5 через
 // jsPDF; реквизиты исполнителя и подпись внизу берутся из config.js Kvitansiya, библиотеки грузятся при первом нажатии.
+// «Отправить родителю» (решения владельца 2026-12-06): страница рисует тот же PNG и отдаёт его функции crm-assistant
+// (op send_receipt), а та шлёт его в личку родителю из @SuperIntellektBot — если родитель есть в боте с телефоном из
+// квитанции. Нет в боте — карточка показывает ссылку-приглашение t.me/<bot>?start=kv.
 const config = window.SUPABASE_CONFIG || {};
 const endpoint = String(config.url || "").replace(/\/$/, "");
 const authStorageKey = "sb-uzivivmrixstxjvzkksz-auth-token";
 const MAX_IMAGES = 4;
 const MAX_SIDE = 1568;
 
-const ui = { owner: false, checkedToken: "", loaded: false, loading: false, busy: false, threadId: null, messages: [], actions: new Map(), receipts: new Map(), pending: [] };
+const ui = { owner: false, checkedToken: "", loaded: false, loading: false, busy: false, threadId: null, messages: [], actions: new Map(), receipts: new Map(), sends: new Map(), pending: [] };
 let fab = null;
 let panel = null;
 
@@ -73,7 +76,7 @@ async function call(op, payload = {}) {
     });
   } catch { throw new Error("network"); }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.error) throw new Error(data.error || "http_" + response.status);
+  if (!response.ok || data.error) throw Object.assign(new Error(data.error || "http_" + response.status), { data });
   return data;
 }
 
@@ -158,6 +161,8 @@ function build() {
     if (png) { downloadReceipt(Number(png.dataset.aiPng), "png", png); return; }
     const pdf = event.target.closest("[data-ai-pdf]");
     if (pdf) { downloadReceipt(Number(pdf.dataset.aiPdf), "pdf", pdf); return; }
+    const sendButton = event.target.closest("[data-ai-send]");
+    if (sendButton) { sendToParent(Number(sendButton.dataset.aiSend), sendButton); return; }
     const example = event.target.closest("[data-ai-example]");
     if (example) { input.value = example.textContent; grow(); input.focus(); }
   });
@@ -209,6 +214,7 @@ async function newChat() {
   ui.messages = [];
   ui.actions = new Map();
   ui.receipts = new Map();
+  ui.sends = new Map();
   ui.loaded = true;
   render();
   panel.querySelector("#aiInput").focus();
@@ -340,9 +346,23 @@ function actionNode(action) {
   return node;
 }
 
-function downloadButtons(number) {
+function downloadButtons(number, canSend = true) {
   return '<div class="ai-receipt-buttons"><button class="button secondary" type="button" data-ai-png="' + esc(number) + '" title="Скачать PNG">PNG</button>'
-    + '<button class="button secondary" type="button" data-ai-pdf="' + esc(number) + '" title="Скачать PDF">PDF</button></div>';
+    + '<button class="button secondary" type="button" data-ai-pdf="' + esc(number) + '" title="Скачать PDF">PDF</button></div>'
+    + (canSend ? '<button class="button primary ai-send-parent" type="button" data-ai-send="' + esc(number) + '">Отправить родителю</button>' : "")
+    + sendStatus(number);
+}
+function timeText(iso) {
+  try { return new Intl.DateTimeFormat("ru-RU", { timeZone: "Asia/Tashkent", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(iso)).replace(",", ""); } catch { return ""; }
+}
+// Что стало с отправкой: в этом окне (ui.sends) или раньше (sent_at у карточки квитанции).
+function sendStatus(number) {
+  const done = ui.sends.get(number);
+  if (done && done.sent) return '<div class="ai-sent"><span>✅ Отправлено родителю</span> <small>' + esc([done.names.join(", "), timeText(done.at)].filter(Boolean).join(" · ")) + "</small></div>";
+  if (done && done.blocked) return '<div class="ai-note">Не дошло: родитель остановил бота.</div>';
+  const card = ui.receipts.get(number);
+  if (card?.sent_at) return '<div class="ai-sent"><span>✅ Отправлено родителю</span> <small>' + esc(timeText(card.sent_at)) + "</small></div>";
+  return "";
 }
 
 function receiptNode(r) {
@@ -360,8 +380,41 @@ function receiptNode(r) {
     + '<div class="ai-amount">' + esc(money(r.amount)) + "</div>"
     + '<dl class="ai-rows">' + rows.map(([label, value]) => "<dt>" + esc(label) + "</dt><dd>" + esc(value) + "</dd>").join("") + "</dl>"
     + (r.link ? '<div class="ai-done"><a href="' + esc(r.link) + '" target="_blank" rel="noopener">Открыть квитанцию</a></div>' : "")
-    + downloadButtons(r.number);
+    + downloadButtons(r.number, !cancelled && r.has_phone !== false && r.parents_in_bot !== 0)
+    + (cancelled ? "" : r.has_phone === false ? '<div class="ai-note">В квитанции нет телефона</div>'
+      : r.parents_in_bot === 0 && r.invite ? '<div class="ai-note"><span>Родителя нет в боте —</span> <a href="' + esc(r.invite) + '" target="_blank" rel="noopener">ссылка-приглашение</a></div>' : "");
   return node;
+}
+
+async function sendToParent(number, button) {
+  if (!Number.isInteger(number) || button.disabled) return;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const [data] = await Promise.all([
+      call("receipt", { number }),
+      loadScript(KV_LIBS.html2canvas),
+      loadScript(KV_LIBS.qr),
+      loadScript(KV_LIBS.config).catch(() => null),
+    ]);
+    const canvas = await renderReceipt(data.receipt);
+    const res = await call("send_receipt", { number, png: canvas.toDataURL("image/png").split(",")[1], thread_id: ui.threadId });
+    const results = Array.isArray(res.results) ? res.results : [];
+    ui.sends.set(number, { sent: res.sent > 0, names: results.filter((x) => x.ok).map((x) => x.name), blocked: results.some((x) => x.error === "blocked"), at: res.sent_at });
+    if (!res.sent) flash(results.some((x) => x.error === "blocked") ? "Не дошло: родитель остановил бота." : "Не получилось отправить квитанцию родителю. Попробуйте ещё раз.");
+  } catch (error) {
+    const invite = error.data?.invite;
+    flash(error.message === "not_in_bot" ? "Родителя нет в @SuperIntellektBot. Отправьте ему ссылку — после Start и номера квитанции будут приходить: " + (invite || "")
+      : error.message === "no_phone" ? "В квитанции нет телефона — не знаю, кому отправить."
+      : error.message === "cancelled" ? "Квитанция отменена — отправлять нельзя."
+      : error.message === "bot_not_configured" ? "Бот родителей не настроен: нет SIK_LITE_BOT_TOKEN."
+      : "Не получилось отправить квитанцию родителю. Попробуйте ещё раз.");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    render();
+  }
 }
 
 // ---------- PNG и PDF квитанции: как в Kvitansiya ----------
@@ -544,6 +597,7 @@ function reset() {
   ui.messages = [];
   ui.actions = new Map();
   ui.receipts = new Map();
+  ui.sends = new Map();
   ui.pending = [];
   if (panel) renderShots();
 }

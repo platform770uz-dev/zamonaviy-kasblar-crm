@@ -1361,3 +1361,10 @@ h1,h2,h3{color:var(--navy)}
 .ai-kv .kv-qr p{font-size:11px;color:#626975;line-height:1.45;margin:5px 0 0}
 .ai-kv .kv-foot{color:#626975;font-size:10px;line-height:1.45;margin:0}
 .ai-kv .kv-stamp{position:absolute;left:-12%;top:43%;width:124%;text-align:center;transform:rotate(-20deg);border:5px solid #c62828;color:#c62828;font-size:24px;font-weight:900;letter-spacing:.08em;opacity:.82}
+
+/* ---------- superayiq-8: «Отправить родителю» у квитанции в чате ИИ-помощника (2026-12-06) ---------- */
+.ai-send-parent{width:100%;min-height:40px}
+.ai-send-parent:disabled{opacity:.6;cursor:default}
+.ai-sent{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;color:#17733f;font-weight:650;font-size:13px}
+.ai-sent small{color:#5f6b63;font-weight:500;font-size:12px}
+.ai-note a{color:#1f5fe0;text-decoration:underline}

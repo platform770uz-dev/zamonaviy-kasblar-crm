@@ -709,6 +709,7 @@ async function webhook(req: Request): Promise<Response> {
 async function onUpdate(u: Row) {
   if (u.callback_query) return await onCallback(u.callback_query);
   const m = u.message;
+  if (m?.chat && (m.chat.type === "group" || m.chat.type === "supergroup")) return await onGroup(m);
   if (!m?.from || m.chat?.type !== "private" || m.from.is_bot) return;
   const p = await touchParent(m.from);
   const text = typeof m.text === "string" ? m.text.trim() : "";
@@ -718,6 +719,7 @@ async function onUpdate(u: Row) {
   if (text === "/admin") return await adminButton(p);
   if (m.contact) {
     if (m.contact.user_id && m.contact.user_id !== m.from.id) return await send(p.telegram_id, "Iltimos, o‘zingizning raqamingizni yuboring — pastdagi tugma orqali.", phoneKeyboard());
+    if (p.state === "kv_phone") return await kvPhone(p, m.contact.phone_number);
     // Shared from the Mini App's «Raqamni ulash»: the app goes on by itself, the chat stays quiet.
     if (p.state === "app") { await savePhone(p, m.contact.phone_number); return; }
     if (p.state === "phone" || !p.phone) {
@@ -732,8 +734,67 @@ async function onUpdate(u: Row) {
   return await resumeOrMenu(p);
 }
 
+// ---------- квитанции в личку (решение владельца 2026-12-06) ----------
+// Родители учеников курса получают квитанции в личку от этого бота: их шлёт CRM (функция crm-assistant, кнопка
+// «Отправить родителю») по телефону из квитанции. Бот может написать только тому, кто сам нажал Start, поэтому
+// владелец добавляет бота в группу курса, и бот пишет туда одно приглашение с кнопкой t.me/<bot>?start=kv
+// (повторить — /taklif в группе, только владелец). По этой кнопке бот спрашивает только номер: это уже ученики
+// курса, не новый лид — в CRM и операторам ничего не уходит, пробный урок не предлагается. Другие сообщения
+// группы бот не читает и на них не отвечает.
+const BOT_ID = Number(TOKEN.split(":")[0]) || 0;
+const COURSE_TAB = "02b7e5fd-d4eb-46d5-a7b9-d969503c8dd4"; // вкладка CRM «Ученики блогинг-курса»
+async function onGroup(m: Row) {
+  const from = Number(m.from?.id);
+  if (!from || m.from?.is_bot) return;
+  const me = String((await settings()).bot?.username ?? "").toLowerCase();
+  const added = Array.isArray(m.new_chat_members) && m.new_chat_members.some((x: Row) =>
+    Number(x.id) === BOT_ID || (x.is_bot && me !== "" && String(x.username ?? "").toLowerCase() === me));
+  const asked = typeof m.text === "string" && /^\/taklif(@\w+)?$/i.test(m.text.trim());
+  if (!added && !asked) return;
+  if ((await roleOf(from)) !== "owner") return;
+  return await groupInvite(Number(m.chat.id));
+}
+async function groupInvite(chatId: number) {
+  const user = String((await settings()).bot?.username ?? "");
+  if (!user) return;
+  const text = [
+    "🧾 <b>Hurmatli ota-onalar!</b>",
+    "To‘lov kvitansiyalari endi Telegram’da shaxsiy xabar bo‘lib keladi.",
+    "Pastdagi tugmani bosing va botda raqamingizni yuboring — 1 daqiqa.",
+  ].join("\n");
+  return await send(chatId, text, inline([[{ text: "🧾 Kvitansiyalarni olish", url: `https://t.me/${user}?start=kv` }]]));
+}
+async function kvJoin(p: Row) {
+  if (!p.source) await saveParent(p, { source: "kv" });
+  if (p.phone) return await kvLinked(p);
+  await saveParent(p, { state: "kv_phone", state_data: {} });
+  return await send(p.telegram_id, "🧾 Assalomu alaykum! To‘lov kvitansiyalarini shu yerda olish uchun telefon raqamingizni yuboring: pastdagi tugmani bosing yoki raqamni yozing (masalan, 90 123 45 67).", phoneKeyboard());
+}
+async function kvPhone(p: Row, raw: unknown) {
+  if (!phoneKey(raw)) return await send(p.telegram_id, "Raqamni tushunmadim. Masalan: 90 123 45 67 — yoki «📱 Raqamni yuborish» tugmasini bosing.", phoneKeyboard());
+  await savePhone(p, raw);
+  return await kvLinked(p);
+}
+async function kvLinked(p: Row) {
+  await saveParent(p, { state: "done", state_data: {} });
+  const kids = await courseKids(String(p.phone_key ?? ""));
+  const text = kids.length
+    ? `✅ Raqamingiz ulandi: ${kids.map((k) => `<b>${esc(k)}</b>`).join(", ")}.\nEndi to‘lov kvitansiyalari shu yerga keladi 🧾`
+    : "✅ Raqamingiz saqlandi. Endi to‘lov kvitansiyalari shu yerga keladi 🧾\nFarzandingiz kursga boshqa raqam bilan yozilgan bo‘lsa, administratorga ayting.";
+  return await send(p.telegram_id, text, { reply_markup: { remove_keyboard: true } });
+}
+// Ученики курса с этим телефоном (последние 9 цифр) — по карточкам вкладки «Ученики блогинг-курса».
+async function courseKids(k: string): Promise<string[]> {
+  if (!/^\d{9}$/.test(k)) return [];
+  const { data } = await db.from("custom_records").select("values").eq("tab_id", COURSE_TAB);
+  return (data ?? [])
+    .filter((r: Row) => String(r.values?.["Телефон"] ?? "").replace(/\D/g, "").endsWith(k))
+    .map((r: Row) => String(r.values?.["Ученик"] ?? "").trim()).filter(Boolean).slice(0, 5);
+}
+
 async function onStart(p: Row, payload: string) {
   if (payload === "ustoz") return await teacherRequest(p);
+  if (payload === "kv") return await kvJoin(p);
   if (/^f_\d{6}$/.test(payload)) return await redeemInvite(p, payload.slice(2));
   if (/^r_[A-Z0-9]{6}$/.test(payload)) await noteReferral(p, payload.slice(2));
   else if (payload && /^[\w-]{1,40}$/.test(payload) && !p.source) await saveParent(p, { source: payload });
@@ -744,6 +805,7 @@ async function onStart(p: Row, payload: string) {
 async function resumeOrMenu(p: Row) {
   if (p.state && !["done", "code"].includes(p.state)) return await resume(p);
   const kids = await childrenOf(p.telegram_id);
+  if (!kids.length && p.source === "kv" && p.phone) return await kvLinked(p);
   return kids.length ? await showMenu(p) : await welcome(p);
 }
 async function welcome(p: Row) {
@@ -767,6 +829,8 @@ async function savePhone(p: Row, raw: unknown): Promise<boolean> {
   const phone = k ? `+998${k}` : digits.length >= 10 && digits.length <= 15 ? `+${digits}` : "";
   if (!phone) return false;
   await saveParent(p, { phone, phone_key: k || digits });
+  // a parent of a course student who came for receipts (start=kv): an existing family, not a new prospect
+  if (p.state === "kv_phone" || p.source === "kv") return true;
   // the phone of a Tez aytish family: the trigger on sik_parents has just given it its child with the results — an old
   // student of the centre, not a new prospect for the operators
   if ((await legacyKidsOf(p.telegram_id)).length) return true;
@@ -814,6 +878,7 @@ async function gotAge(p: Row, age: number) {
 }
 async function resume(p: Row) {
   switch (p.state) {
+    case "kv_phone": return await kvJoin(p);
     case "phone": return await startReg(p);
     case "parent_name": return await askParentName(p);
     case "child_name": return await askChild(p);
@@ -826,6 +891,7 @@ async function resume(p: Row) {
 }
 async function onText(p: Row, text: string) {
   switch (p.state) {
+    case "kv_phone": return await kvPhone(p, text);
     case "phone": {
       const k = phoneKey(text);
       return k ? await gotPhone(p, k) : await send(p.telegram_id, "Raqamni tushunmadim. Masalan: 90 123 45 67 — yoki «📱 Raqamni yuborish» tugmasini bosing.", phoneKeyboard());
