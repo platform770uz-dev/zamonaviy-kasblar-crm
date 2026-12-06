@@ -394,6 +394,29 @@ export const uzPhrases = {
   "⏰ Пора перезвонить — лид в очереди": "⏰ Qayta aloqa vaqti — lid navbatda",
   "⚡ Новая заявка — наверху очереди": "⚡ Yangi ariza — navbat boshida",
   "⏰ Пора перезвонить — лид наверху очереди": "⏰ Qayta aloqa vaqti — lid navbat boshida",
+  // ИИ-помощник владельца (ai-assistant.js, 2026-12-06). «Квитанция», «Карточка ученика», «ИИ», «Наличные», «Карта»,
+  // «Отмена», «Закрыть» уже есть выше.
+  "ИИ-помощник": "AI yordamchi", "Записывает оплаты только после вашего «Подтвердить»": "To‘lovni faqat siz «Tasdiqlash»ni bosganingizdan keyin yozadi",
+  "Новый чат": "Yangi chat", "Скриншот или фото чека": "Skrinshot yoki chek surati", "Кто, сколько и как заплатил": "Kim qancha to‘ladi",
+  "Отправить": "Yuborish", "Убрать": "Olib tashlash", "Напишите, кто и сколько заплатил": "Kim qancha to‘laganini yozing",
+  "Или вставьте скриншот переписки (Ctrl+V) или фото чека. Я найду ученика и подготовлю квитанцию, а запишу только после «Подтвердить».": "Yoki yozishma skrinshotini (Ctrl+V) yoki chek suratini qo‘ying. O‘quvchini topib, kvitansiyani tayyorlayman, «Tasdiqlash»dan keyingina yozaman.",
+  "Мама Алишера перевела 600 000 на карту": "Alisherning onasi kartaga 600 000 o‘tkazdi", "Остаток 80 000 оплатили сегодня наличными": "Qolgan 80 000 bugun naqd to‘landi",
+  "Загружаю…": "Yuklanmoqda…", "Думаю…": "O‘ylayapman…", "Ждёт подтверждения": "Tasdiqlash kutilmoqda", "Записано": "Yozildi",
+  "Отменено": "Bekor qilindi", "Не записано": "Yozilmadi", "Кто платил": "Kim to‘ladi", "За кого": "Kim uchun", "За что": "Nima uchun",
+  "Способ": "Usul", "Когда": "Qachon", "Подтвердить": "Tasdiqlash", "Открыть квитанцию": "Kvitansiyani ochish",
+  "Банковский перевод": "Bank o‘tkazmasi", "Без карточки ученика — только квитанция": "O‘quvchi kartasisiz — faqat kvitansiya",
+  "Карточку ученика изменили после предложения. Попросите помощника подготовить заново.": "Taklifdan keyin o‘quvchi kartasi o‘zgardi. Yordamchidan qaytadan tayyorlashni so‘rang.",
+  "Карточки ученика больше нет. Попросите помощника подготовить заново.": "O‘quvchi kartasi endi yo‘q. Yordamchidan qaytadan tayyorlashni so‘rang.",
+  "База не приняла запись. Попробуйте ещё раз или попросите помощника подготовить заново.": "Baza yozuvni qabul qilmadi. Qayta urinib ko‘ring yoki yordamchidan qaytadan tayyorlashni so‘rang.",
+  "Помощник заменил это предложение.": "Yordamchi bu taklifni almashtirdi.", "Закрыто, когда начали новый чат.": "Yangi chat boshlanganda yopildi.",
+  "ИИ не ответил. Попробуйте ещё раз.": "AI javob bermadi. Qayta urinib ko‘ring.", "ИИ сейчас перегружен. Попробуйте через минуту.": "AI hozir band. Bir daqiqadan keyin urinib ko‘ring.",
+  "Ключ ИИ не подходит. Проверьте ANTHROPIC_API_KEY в секретах Supabase.": "AI kaliti mos emas. Supabase sirlaridagi ANTHROPIC_API_KEY ni tekshiring.",
+  "На счёте Anthropic закончились деньги.": "Anthropic hisobida pul tugagan.",
+  "ИИ не настроен: нет ключа ANTHROPIC_API_KEY в секретах Supabase.": "AI sozlanmagan: Supabase sirlarida ANTHROPIC_API_KEY kaliti yo‘q.",
+  "Помощник доступен только владельцу CRM.": "Yordamchi faqat CRM egasi uchun.", "Можно приложить до 4 картинок.": "4 tagacha rasm qo‘shish mumkin.",
+  "Эту картинку не получилось прочитать. Попробуйте другой скриншот.": "Bu rasmni o‘qib bo‘lmadi. Boshqa skrinshot bilan urinib ko‘ring.",
+  "Войдите в CRM заново.": "CRM’ga qaytadan kiring.", "Нет связи с CRM. Проверьте интернет и попробуйте ещё раз.": "CRM bilan aloqa yo‘q. Internetni tekshirib, qayta urinib ko‘ring.",
+  "Нет связи с CRM. Попробуйте ещё раз.": "CRM bilan aloqa yo‘q. Qayta urinib ko‘ring.",
 };
 
 export const uzPatterns = [
@@ -451,6 +474,7 @@ export const uzPatterns = [
   [/^Повторная заявка · (\d+)-я$/, "Qayta ariza · $1-marta"],
   [/^Сегодня консультация · (.+)$/, "Bugun konsultatsiya · $1"],
   [/^Приход не отмечен · (.+)$/, "Kelgani belgilanmagan · $1"],
+  [/^Квитанция №(\d+) выписана$/, "Kvitansiya №$1 yozildi"],
 ];
 
 const ATTRS = ["placeholder", "aria-label", "title"];
