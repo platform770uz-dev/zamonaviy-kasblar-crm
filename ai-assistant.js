@@ -27,8 +27,12 @@ function esc(value) {
 function money(value) {
   return new Intl.NumberFormat("uz-UZ").format(Number(value) || 0) + " so‘m";
 }
+// Ответ ИИ — простой текст: **жирный**, переносы строк и ссылки (например, на квитанцию) — кликабельные.
 function rich(text) {
-  return esc(text).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+  return esc(text)
+    .replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)»])/g, '<a href="$1" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/\n/g, "<br>");
 }
 const methodNames = { Naqd: "Наличные", Karta: "Карта", Click: "Click", Payme: "Payme", "Bank oʻtkazmasi": "Банковский перевод" };
 const statusNames = { proposed: "Ждёт подтверждения", done: "Записано", cancelled: "Отменено", failed: "Не записано" };
