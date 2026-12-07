@@ -29,7 +29,7 @@ Mini App ботов — отдельные репозитории аккаунт
 |---|---|---|
 | `operator-skript` | рабочая панель оператора (`/profil/`: лиды, звонки, встречи, заработок; API — `operator-api`). В корне — прежний скрипт звонков: работает, пока панель не включена, потом его страница уводит в панель | Mini App в @eduteachuz_bot (`eduteach-bot`) |
 | `yba-kvitansiya` | квитанции об оплате; API — функция `kv-admin` | Mini App в @teachnova_bot |
-| `yba-public-miniapp` | тренажёр «Tez aytish» (`/tez-aytish/`); приложение Super Ayiq (`/sik-lite/`, API — `sik-lite`) и профиль учителя (`/sik-lite/ustoz/`, API — `sik-teacher`) | Mini App в @zamonaviykasbuz_bot (`yba-public-parent-bot`) и в @SuperIntellektBot |
+| `yba-public-miniapp` | тренажёр «Tez aytish» (`/tez-aytish/`); приложение Super Ayiq (`/sik-lite/`, API — `sik-lite`), профиль учителя (`/sik-lite/ustoz/`, API — `sik-teacher`) и «Ssenariy AI» (`/sik-lite/ssenariy/`, API — `sik-ssenariy`) | Mini App в @zamonaviykasbuz_bot (`yba-public-parent-bot`) и в @SuperIntellektBot |
 | `yosh-blogerlar-miniapp` | знакомство родителей с академией; API — `yba-parent-api` | Mini App из `tg-bot` после одобрения родителя |
 
 Остальные репозитории аккаунта: `employee-qr-passes`, `yba-family-platform-pages`, `yba-shartnoma`, `zamonaviy-kasblar-oferta`, `zamonaviy-kasblar`.
@@ -79,6 +79,7 @@ Mini App ботов — отдельные репозитории аккаунт
 | `intellekt-lab-submit` | результаты «Intellekt Lab» | false |
 | `sik-lite` | бот @SuperIntellektBot, API его Mini App и тик каждые 5 минут (см. «Super Intellekt Kids») | false |
 | `sik-lite-canary` | тестовая копия `sik-lite` для сухих прогонов перед деплоем; вебхук и cron сюда не направлять, `?setup` не вызывать | false |
+| `sik-ssenariy` | «Ssenariy AI» в приложении Super Ayiq: ИИ пишет сценарии видео детям и сотрудникам, чат с дневным лимитом (см. «Ssenariy AI»; с 2026-12-07, **ещё не развёрнута**) | false |
 | `crm-assistant` | ИИ-помощник владельца в CRM: чат, предложения оплат, «Подтвердить», квитанция родителю в личку через @SuperIntellektBot (см. «ИИ-помощник в CRM»; с 2026-12-06) | false |
 
 `yba-public-intro-submit` лежит в репозитории, но не развёрнута.
@@ -334,6 +335,50 @@ $SB secrets list --remote uzivivmrixstxjvzkksz       # имена и SHA-256 з�
 - **Ребёнок**: активный ученик — `student`, ушедший — `left`; без возраста — 10 (`age_guessed`, в сообщениях «yoshi noma’lum»). Учитель группы становится активным учителем бота учителей (если владелец его не отклонял) и получает ребёнка (`how = 'legacy'`); ушедших учителю не закрепляем.
 - **Операторы**: семья из Tez aytish — ничья (`operator_of_parent`: `source = 'tez_aytish'` или есть строка в `sik_legacy_students`), 10% за неё не начисляются.
 - **Тест**: `sik_legacy_import` с выдуманными учениками внутри `do $$ … raise exception … $$` — проверено 2026-11-30 (привязка, пропуск сотрудника, телефон, приглашение, повтор, улучшение домашки).
+
+## Ssenariy AI — сценарии видео в приложении Super Ayiq (с 2026-12-07)
+
+Просьба владельца (2026-12-07): «внутри приложения супер ИИ для написания сценариев — это чат с лимитом, пользуемся я и дети, ради сценариев для влога».
+
+- **Кто пишет**:
+  - ребёнок — из аккаунта родителя в @SuperIntellektBot, пока его Super Ayiq открыт: ученик, а ребёнок на пробном — если владелец это разрешил;
+  - сотрудники (`sik_staff` active: admin, teacher) — для себя;
+  - владелец (`tg_chatlar`, `rol = 'owner'`) — без лимита.
+
+  Родитель-сотрудник видит и «O‘zim», и каждого открытого ребёнка.
+- **Лимиты** — `sik_settings.ssenariy`, владелец меняет их на странице (⚙️):
+  - по умолчанию в день: ученику 10 сообщений, ребёнку на пробном 3, сотруднику 20;
+  - `total` 150 — общий дневной потолок на всех, кроме владельца; день — ташкентский;
+  - учёт — `sik_ai_usage` через `sik_ai_take` (лимит и потолок проверяются и берутся одним шагом) и `sik_ai_give_back`: неудавшийся ответ возвращается, отказ модели засчитывается.
+- **Модель** — `cfg.model`: Opus 5.5 по умолчанию, на странице можно выбрать Sonnet 5.5 (вдвое дешевле).
+  - `effort` — medium; ключ — общий `ANTHROPIC_API_KEY`;
+  - ответ идёт потоком (`messages.stream`);
+  - запасная модель на стороне сервера при отказе (`server-side-fallback-2026-07-01`, `fallbacks: "default"`);
+  - системная подсказка кэшируется;
+  - если API не принимает эти опции, запрос повторяется без них — только пока ученику ещё ничего не показано.
+- **Подсказка модели** (`SYSTEM` в коде):
+  - язык и алфавит пользователя, по умолчанию узбекская латиница;
+  - шаблон сценария с узбекскими метками, длина по возрасту;
+  - в каждом сценарии одна «Matematika lahzasi», посчитанная дважды;
+  - безопасность ребёнка в кадре: личные данные, опасные трюки, доброта, возраст, реклама, просьбы к зрителям;
+  - ребёнку, которого обижают или которому страшно, модель советует сказать взрослому, при опасности — звонить 112;
+  - о ребёнке модель получает только имя и возраст.
+- **Страница** `yba-public-miniapp/sik-lite/ssenariy/` — чат для телефона и ПК:
+  - «Kim uchun» (дети и «O‘zim»), шаблоны, ответ потоком;
+  - «Nusxa olish», «Ulashish», быстрые просьбы (qisqaroq, kulgiliroq, rus tilida…);
+  - «Suhbatlar» и счётчик «Bugun yana N ta so‘rov»;
+  - у владельца ⚙️ — настройки и статистика: ответы, примерная цена в $, последние запросы детей.
+
+  Входы: карточка «🎬 Ssenariy AI» на главной (только у открытого ребёнка, `?c=<id ребёнка>`) и кнопка в «Boshqaruv». Если связь оборвалась посреди ответа, страница до 2 минут ищет сохранённый ответ в разговоре. Проверка без Telegram: `?mock`, `?mock=owner|teacher|limit|closed|off`.
+- **Функция** `sik-ssenariy` (verify_jwt false):
+  - `POST /api/state|thread|close|send|settings|stats`; `initData` подписан `SIK_LITE_BOT_TOKEN`;
+  - `send` отвечает потоком SSE (`start`, `delta`, `done`, `refusal`, `fail`); ответ дописывается и сохраняется, даже если приложение закрыли;
+  - таблицы (только service role, миграция `20261207203600_sik_ssenariy.sql`): `sik_ai_threads`; `sik_ai_messages` — только текст, у ответа модель, токены и время для статистики; `sik_ai_usage`;
+  - `sik_ai_stats(p_days)` — цифры владельца.
+- **Тесты**: `x-crm-secret` + `x-selftest-as: <telegram id>`; роль — `x-selftest-role: owner|admin|teacher|parent`. С `x-selftest-dry: 1` модель отвечает, но ничего не записывается и лимит не тратится. Вызовы — через `net.http_post` из базы.
+- **Порядок выкладки**: сначала функция, потом страница. Пока функции нет, карточка на главной открывала бы ошибку.
+- **Имена в коде — выдуманные**: репозиторий публичный.
+- **Не сделано**: деплой функции (ждёт подтверждения владельца); push страницы в `yba-public-miniapp` — нужен доступ Claude GitHub App к репозиторию или компьютер владельца.
 
 ## Dars yoʻli — маршрут урока для учителя (Tez aytish)
 
