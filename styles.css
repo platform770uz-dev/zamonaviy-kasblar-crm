@@ -1368,3 +1368,13 @@ h1,h2,h3{color:var(--navy)}
 .ai-sent{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;color:#17733f;font-weight:650;font-size:13px}
 .ai-sent small{color:#5f6b63;font-weight:500;font-size:12px}
 .ai-note a{color:#1f5fe0;text-decoration:underline}
+
+/* ---------- superayiq-9: колонка «Свежие лиды» — заявки, по которым ещё не звонили (2026-12-09) ---------- */
+.lead-status-column.is-fresh>span::before{background:#ff7a00}
+.lead-status-column.is-fresh.has-fresh:not(.is-active) b{background:#ff7a00;color:#fff}
+.lead-status-column.is-fresh.is-active{border-color:#ff7a00;background:#fff3e6;color:#9a4300}
+.lead-status-column.is-fresh.is-active b{background:#ff7a00;color:#fff}
+.lead-queue-badge.is-fresh{background:#fff1e2;color:#a34a00;box-shadow:inset 0 0 0 1px #ffd0a1}
+button.call-queue-stat{padding:0;border:0;background:none;font-family:inherit;cursor:pointer;text-align:left}
+button.call-queue-stat span{text-decoration:underline dotted;text-underline-offset:3px}
+.call-queue-stat.is-fresh.has-fresh b{color:#ff7a00}

@@ -174,6 +174,10 @@ export const uzPhrases = {
   // Excel-лиды
   "Загрузите имя, телефон и исходную дату лида из столбца created_time.": "Ism, telefon va lidning dastlabki sanasini created_time ustunidan yuklang.",
   "Все лиды": "Barcha lidlar", "Записались": "Yozilganlar", "Пришли": "Kelganlar", "Не ответили": "Javob bermaganlar",
+  // Колонка «Свежие лиды» (2026-12-09)
+  "Свежие лиды": "Yangi lidlar", "Заявки, по которым ещё не звонили": "Hali qo‘ng‘iroq qilinmagan arizalar",
+  "Свежих заявок нет: по всем заявкам уже позвонили.": "Yangi arizalar yo‘q: barcha arizalarga qo‘ng‘iroq qilingan.",
+  "Открыть колонку «Свежие лиды»": "«Yangi lidlar» ustunini ochish", "🆕 Новая заявка": "🆕 Yangi ariza", "🔁 Повторная заявка": "🔁 Qayta ariza",
   "ИМЯ": "ISM", "ТЕЛЕФОН": "TELEFON", "ДАТА СОЗДАНИЯ ЛИДА": "LID SANASI", "＋ Добавить": "＋ Qo‘shish", "＋ Добавить запись": "＋ Yozuv qo‘shish",
   "Консультация:": "Konsultatsiya:", "Записался": "Yozildi", "Пришёл": "Keldi", "Не ответил": "Javob bermadi", "Изменить": "Tahrirlash", "Удалить": "O‘chirish",
   "Результат последнего звонка": "So‘nggi qo‘ng‘iroq natijasi", "Статус консультации": "Konsultatsiya holati", "Последний изменивший": "Oxirgi o‘zgartirgan",
@@ -483,6 +487,8 @@ export const uzPatterns = [
   [/^🔥 В очереди · (\d+)$/, "🔥 Navbatda · $1"],
   [/^Пора перезвонить · (.+)$/, "Qayta aloqa vaqti keldi · $1"],
   [/^Новая заявка · (.+)$/, "Yangi ariza · $1"],
+  [/^🆕 Новая заявка · (.+)$/, "🆕 Yangi ariza · $1"],
+  [/^🔁 Повторная заявка · (.+)$/, "🔁 Qayta ariza · $1"],
   [/^Повторная заявка · (\d+)-я$/, "Qayta ariza · $1-marta"],
   [/^Сегодня консультация · (.+)$/, "Bugun konsultatsiya · $1"],
   [/^Приход не отмечен · (.+)$/, "Kelgani belgilanmagan · $1"],

@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-45";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-46";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -1654,6 +1654,29 @@ const leadQueueOpeners = {
   repeat: "Qayta ariza qoldirgan — qiziqishi yuqori, sinov darsiga yozing",
 };
 function leadQueueSay(item) { return item.say || (item.group === "new" ? leadQueueOpeners[item.repeat ? "repeat" : "new"] : ""); }
+// Колонка «Свежие лиды» (просьба владельца 2026-12-09): заявка пришла, а звонка по ней ещё не было, или человек оставил
+// заявку ещё раз после последнего звонка — те же правила, что у группы «Новая заявка» в очереди. Как только звонок
+// записан, лид уходит из «Свежих» в колонку по результату. Ученики сюда не попадают. at — время (последней) заявки.
+function freshLeadInfo(record) {
+  const values = record.values || {};
+  const status = String(values["Статус консультации"] || "new");
+  if (status === "student") return null;
+  const note = String(values["Результат последнего звонка"] || "").trim();
+  const appliedMs = Date.parse(String(values.latest_submission_time || values.created_time || "")) || Date.parse(record.created_at || "") || 0;
+  if (!note && status === "new") return { at: appliedMs, repeat: false, applications: 1 };
+  const applications = Math.max(1, Math.floor(Number(values.submission_count) || 1));
+  if (!note || applications < 2) return null;
+  const log = leadCallLog(values);
+  const lastLogMs = log.length ? Date.parse(String(log[log.length - 1].at || "")) || 0 : 0;
+  const updatedMs = Date.parse(record.updated_at || record.created_at || "") || 0;
+  const again = lastLogMs ? appliedMs > lastLogMs : appliedMs >= updatedMs - 15 * 60 * 1000;
+  return again ? { at: appliedMs, repeat: true, applications } : null;
+}
+// Подпись на карточке в «Свежих»: новая или повторная заявка и когда пришла (Ташкент).
+function freshLeadLabel(info) {
+  const time = info.at ? callbackTimeText(new Date(info.at).toISOString()) : "";
+  return (info.repeat ? "🔁 Повторная заявка" : "🆕 Новая заявка") + (time ? " · " + time : "");
+}
 // Полоса над очередью: сколько лидов ждут звонка сейчас, сколько — назначенного времени и сколько звонков записано сегодня.
 function renderCallQueuePanel(show, stats) {
   const panel = $("callQueuePanel");
@@ -1661,7 +1684,9 @@ function renderCallQueuePanel(show, stats) {
   panel.classList.toggle("hidden", !show);
   if (!show) { panel.innerHTML = ""; return; }
   const part = (label, value) => '<span class="call-queue-stat"><span>' + label + '</span><b>' + value + '</b></span>';
-  panel.innerHTML = '<div class="call-queue-stats">' + part("Звонить сейчас", stats.now) + part("Ждут своего времени", stats.later) + part("Записано звонков сегодня", stats.today) + '</div>';
+  // «Свежие лиды» — кнопка: открывает колонку заявок, по которым ещё не звонили.
+  const fresh = '<button type="button" class="call-queue-stat is-fresh' + (stats.fresh ? ' has-fresh' : '') + '" data-open-fresh="1" title="Открыть колонку «Свежие лиды»"><span>Свежие лиды</span><b>' + (stats.fresh || 0) + '</b></button>';
+  panel.innerHTML = '<div class="call-queue-stats">' + part("Звонить сейчас", stats.now) + part("Ждут своего времени", stats.later) + part("Записано звонков сегодня", stats.today) + fresh + '</div>';
 }
 // Имя и телефон ученика: телефон — нажимаемая ссылка для звонка.
 function fillStudentLead(node, values) {
@@ -3015,7 +3040,8 @@ function customRecordCard(record, fields, canManage, position = 0, queue = null)
       ? '<span class="excel-lead-number queue-rank' + (queue.live ? ' is-live' : '') + '" title="' + (queue.live ? 'Звонить сейчас' : 'Место в очереди') + '">' + (queue.live ? '⚡' : escapeHtml(String(queue.rank))) + '</span>'
       : '<span class="excel-lead-number">' + (position + 1) + '.</span>';
     const queueClass = inQueueView ? " is-queue-item is-next-call" + (queue.live ? " is-queue-live" : "") : "";
-    const queueBadge = queue?.badge ? '<span class="lead-queue-badge">' + (queue.live ? "⚡ Звонить сейчас" : "🔥 В очереди · " + escapeHtml(String(queue.rank))) + '</span>' : "";
+    const queueBadge = queue?.fresh ? '<span class="lead-queue-badge is-fresh">' + escapeHtml(freshLeadLabel(queue.fresh)) + '</span>'
+      : queue?.badge ? '<span class="lead-queue-badge">' + (queue.live ? "⚡ Звонить сейчас" : "🔥 В очереди · " + escapeHtml(String(queue.rank))) + '</span>' : "";
     const phoneLink = '<a class="excel-lead-phone" href="' + escapeHtml(phoneHref(phone)) + '" aria-label="Позвонить: ' + escapeHtml(phone) + '">' + escapeHtml(phone) + '</a>';
     const dateHtml = '<time class="excel-lead-date" datetime="' + escapeHtml(createdTime) + '">' + escapeHtml(dateText(createdTime)) + '</time>';
     // «⋯»: редкие действия спрятаны в меню. Лид не удаляется, а уходит в архив — вернуть можно в разделе «Архив».
@@ -3115,7 +3141,7 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
     $("sourceBack").onclick = () => setPage("bloggers");
   } else {
     const isExcelLeads = tab.name === excelLeadsTabName;
-    page.innerHTML = '<div class="custom-record-page-header"><div><p class="eyebrow">CRM</p><h1>' + escapeHtml(tabDisplayName(tab)) + '</h1>' + (isExcelLeads ? '<p class="subtle">Звонки, консультации и ученики. Новые заявки приходят из Facebook и Excel.</p>' : '') + '</div>' + (canManage ? (isExcelLeads ? '<div class="excel-lead-page-actions"><button class="button secondary" id="excelLeadTemplate" type="button">Скачать шаблон</button><button class="button secondary" id="excelLeadUpload" type="button" title="Столбцы: имя, телефон и created_time — исходная дата лида">Загрузить Excel</button><button class="button primary" id="customAddRecord" type="button">＋ Добавить</button><input class="hidden" id="excelLeadFile" type="file" accept=".xlsx,.xls,.csv"></div>' : '<button class="button primary" id="customAddRecord" type="button">＋ Добавить запись</button>') : '') + '</div>' + (isExcelLeads ? '<div id="excelLeadImportMessage" class="message hidden" role="status"></div><div id="leadModeSwitch" class="lead-mode-switch" role="tablist" aria-label="Режим работы с лидами"><button type="button" class="lead-mode is-queue" data-lead-mode="queue" role="tab"><span>🔥 Очередь</span><b data-mode-count="queue">0</b></button><button type="button" class="lead-mode" data-lead-mode="all" role="tab"><span>Все лиды</span><b data-mode-count="all">0</b></button></div><section id="callQueuePanel" class="call-queue-panel hidden" aria-live="polite"></section><section id="highIntentLeads" class="high-intent-panel hidden" aria-live="polite"></section><nav id="leadStatusColumns" class="lead-status-columns" aria-label="Колонки статусов консультации"><button type="button" class="lead-status-column is-active" data-lead-filter="all"><span>Все</span><b data-count="all">0</b></button><button type="button" class="lead-status-column is-booked" data-lead-filter="booked"><span>Записались</span><b data-count="booked">0</b></button><button type="button" class="lead-status-column is-attended" data-lead-filter="attended"><span>Пришли</span><b data-count="attended">0</b></button><button type="button" class="lead-status-column is-no-answer" data-lead-filter="no_answer"><span>Не ответили</span><b data-count="no_answer">0</b></button><button type="button" class="lead-status-column is-callback" data-lead-filter="callback"><span>Перезвонить</span><b data-count="callback">0</b></button><button type="button" class="lead-status-column is-student" data-lead-filter="student"><span>Ученики</span><b data-count="student">0</b></button><button type="button" class="lead-status-column is-archive" data-lead-filter="archive"><span>Архив</span><b data-count="archive">0</b></button></nav>' : '') + '<div class="custom-record-toolbar"><label class="search-box"><span>⌕</span><input id="customRecordSearch" type="search" placeholder="Поиск по имени и телефону" autocomplete="off"></label><span id="customRecordCount" class="custom-record-count"></span></div>' + (isExcelLeads ? '<button type="button" id="studentSearchHint" class="student-search-hint hidden"></button><div class="excel-lead-list-head"><span>ИМЯ</span><span>ТЕЛЕФОН</span><button class="excel-lead-date-sort" id="excelLeadDateSort" type="button" aria-label="Сортировать по дате создания лида">ДАТА ЛИДА <span aria-hidden="true">↓</span></button><span></span></div>' : '') + '<div id="customRecordList" class="crm-list"><div class="loading-row">Загрузка…</div></div>';
+    page.innerHTML = '<div class="custom-record-page-header"><div><p class="eyebrow">CRM</p><h1>' + escapeHtml(tabDisplayName(tab)) + '</h1>' + (isExcelLeads ? '<p class="subtle">Звонки, консультации и ученики. Новые заявки приходят из Facebook и Excel.</p>' : '') + '</div>' + (canManage ? (isExcelLeads ? '<div class="excel-lead-page-actions"><button class="button secondary" id="excelLeadTemplate" type="button">Скачать шаблон</button><button class="button secondary" id="excelLeadUpload" type="button" title="Столбцы: имя, телефон и created_time — исходная дата лида">Загрузить Excel</button><button class="button primary" id="customAddRecord" type="button">＋ Добавить</button><input class="hidden" id="excelLeadFile" type="file" accept=".xlsx,.xls,.csv"></div>' : '<button class="button primary" id="customAddRecord" type="button">＋ Добавить запись</button>') : '') + '</div>' + (isExcelLeads ? '<div id="excelLeadImportMessage" class="message hidden" role="status"></div><div id="leadModeSwitch" class="lead-mode-switch" role="tablist" aria-label="Режим работы с лидами"><button type="button" class="lead-mode is-queue" data-lead-mode="queue" role="tab"><span>🔥 Очередь</span><b data-mode-count="queue">0</b></button><button type="button" class="lead-mode" data-lead-mode="all" role="tab"><span>Все лиды</span><b data-mode-count="all">0</b></button></div><section id="callQueuePanel" class="call-queue-panel hidden" aria-live="polite"></section><section id="highIntentLeads" class="high-intent-panel hidden" aria-live="polite"></section><nav id="leadStatusColumns" class="lead-status-columns" aria-label="Колонки статусов консультации"><button type="button" class="lead-status-column is-active" data-lead-filter="all"><span>Все</span><b data-count="all">0</b></button><button type="button" class="lead-status-column is-fresh" data-lead-filter="fresh" title="Заявки, по которым ещё не звонили"><span>Свежие лиды</span><b data-count="fresh">0</b></button><button type="button" class="lead-status-column is-booked" data-lead-filter="booked"><span>Записались</span><b data-count="booked">0</b></button><button type="button" class="lead-status-column is-attended" data-lead-filter="attended"><span>Пришли</span><b data-count="attended">0</b></button><button type="button" class="lead-status-column is-no-answer" data-lead-filter="no_answer"><span>Не ответили</span><b data-count="no_answer">0</b></button><button type="button" class="lead-status-column is-callback" data-lead-filter="callback"><span>Перезвонить</span><b data-count="callback">0</b></button><button type="button" class="lead-status-column is-student" data-lead-filter="student"><span>Ученики</span><b data-count="student">0</b></button><button type="button" class="lead-status-column is-archive" data-lead-filter="archive"><span>Архив</span><b data-count="archive">0</b></button></nav>' : '') + '<div class="custom-record-toolbar"><label class="search-box"><span>⌕</span><input id="customRecordSearch" type="search" placeholder="Поиск по имени и телефону" autocomplete="off"></label><span id="customRecordCount" class="custom-record-count"></span></div>' + (isExcelLeads ? '<button type="button" id="studentSearchHint" class="student-search-hint hidden"></button><div class="excel-lead-list-head"><span>ИМЯ</span><span>ТЕЛЕФОН</span><button class="excel-lead-date-sort" id="excelLeadDateSort" type="button" aria-label="Сортировать по дате создания лида">ДАТА ЛИДА <span aria-hidden="true">↓</span></button><span></span></div>' : '') + '<div id="customRecordList" class="crm-list"><div class="loading-row">Загрузка…</div></div>';
   }
   if (nestedInBloggers) {
     const sourceRows = state.promos.filter(isFargonaTezkorPromo);
@@ -3140,7 +3166,7 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
   } else {
     const recordById = new Map(customRows.map((record) => [String(record.id), record]));
     let leadSortAscending = false;
-    const leadFilters = ["queue", "all", "booked", "attended", "no_answer", "callback", "student", "archive"];
+    const leadFilters = ["queue", "all", "fresh", "booked", "attended", "no_answer", "callback", "student", "archive"];
     // Лиды открываются на очереди звонков: порядок работы задаёт она. «Все лиды» — соседний режим для поиска и просмотра.
     let leadStatusFilter = tab.name !== excelLeadsTabName ? "all" : leadFilters.includes(options.filter) ? options.filter : "queue";
     // Ученики (есть карточка ученика или статус «student») лежат только под кнопкой «Ученики»: в остальных списках их нет.
@@ -3189,10 +3215,11 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
       const columns = $("leadStatusColumns");
       if (!columns) return;
       const inQueue = leadStatusFilter === "queue";
-      const counts = { all: 0, booked: 0, attended: 0, no_answer: 0, callback: 0, student: 0, archive: leadArchive.rows.length };
+      const counts = { all: 0, fresh: 0, booked: 0, attended: 0, no_answer: 0, callback: 0, student: 0, archive: leadArchive.rows.length };
       customRows.forEach((record) => {
         if (isStudentRecord(record)) { counts.student++; return; }
         counts.all++;
+        if (freshLeadInfo(record)) counts.fresh++;
         const status = String(record.values?.["Статус консультации"] || "new");
         if (status === "booked") counts.booked++;
         if (status === "attended") counts.attended++;
@@ -3214,6 +3241,8 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
         button.classList.toggle("is-active", filter === leadStatusFilter);
         button.setAttribute("aria-pressed", String(filter === leadStatusFilter));
         button.querySelector("[data-count]").textContent = String(counts[filter] ?? 0);
+        // «Свежие лиды»: пока есть заявки без звонка, счётчик оранжевый — видно сразу.
+        if (filter === "fresh") button.classList.toggle("has-fresh", counts.fresh > 0);
       });
       // Строка фильтров на телефоне прокручивается вбок: держим выбранную кнопку на виду.
       const activeColumn = columns.querySelector(".is-active");
@@ -3231,6 +3260,7 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
         const student = isStudentRecord(record);
         if (leadStatusFilter === "student") return student;
         if (student) return false;
+        if (leadStatusFilter === "fresh") return Boolean(freshLeadInfo(record));
         const status = String(record.values?.["Статус консультации"] || "new");
         return leadStatusFilter === "all" || status === leadStatusFilter;
       });
@@ -3241,13 +3271,17 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
       if (tab.name === excelLeadsTabName) lastLeadFilter = leadStatusFilter;
       renderLeadStatusColumns(queue);
       // Очередь уже стоит по порядку. Остальные списки — по дате создания лида.
+      // В «Свежих» — по времени заявки (у повторной — по последней), чтобы только что пришедшие были наверху.
+      const leadSortTime = (record) => leadStatusFilter === "fresh"
+        ? freshLeadInfo(record)?.at || 0
+        : Date.parse(record.values?.created_time || record.created_at || "") || 0;
       if (!inQueue && tab.name === excelLeadsTabName) visible.sort((a, b) => {
-        const aTime = Date.parse(a.values?.created_time || a.created_at || "") || 0, bTime = Date.parse(b.values?.created_time || b.created_at || "") || 0;
+        const aTime = leadSortTime(a), bTime = leadSortTime(b);
         return leadSortAscending ? aTime - bTime : bTime - aTime;
       });
       if (tab.name === excelLeadsTabName) {
         renderHighIntentLeads(leadStatusFilter === "student" || inQueue || inArchive ? [] : visible);
-        renderCallQueuePanel(inQueue, { now: queue.entries.length, later: queue.later, today: callsToday() });
+        renderCallQueuePanel(inQueue, { now: queue.entries.length, later: queue.later, today: callsToday(), fresh: customRows.filter((record) => !isStudentRecord(record) && freshLeadInfo(record)).length });
         // У учеников третья колонка — оплата, а не дата лида: заголовки колонок там только путали бы.
         page.querySelector(".excel-lead-list-head")?.classList.toggle("hidden", inQueue || inArchive || leadStatusFilter === "student");
       }
@@ -3294,11 +3328,15 @@ async function showCustomTab(tab, options = {}) { if (isVacancyTab(tab) && state
         // В общем списке лид из очереди помечен значком: видно, что ему пора звонить.
         listHtml = visible.map((record, index) => {
           const entry = queue.byId.get(record.id);
-          return customRecordCard(record, fields, canManage, index, entry ? { ...entry, badge: true } : null);
-        }).join("") || '<div class="empty-state">' + (query ? "По этому запросу записей нет." : "Записей пока нет.") + '</div>';
+          // В «Свежих» вместо значка очереди — когда пришла заявка.
+          const fresh = leadStatusFilter === "fresh" ? freshLeadInfo(record) : null;
+          return customRecordCard(record, fields, canManage, index, fresh ? { ...(entry || {}), badge: true, fresh } : entry ? { ...entry, badge: true } : null);
+        }).join("") || '<div class="empty-state">' + (query ? "По этому запросу записей нет." : leadStatusFilter === "fresh" ? "Свежих заявок нет: по всем заявкам уже позвонили." : "Записей пока нет.") + '</div>';
       }
       $("customRecordList").innerHTML = listHtml;
       lastLiveSignature = leadsSignature();
+      // «Свежие лиды» в полосе над очередью открывают колонку свежих заявок.
+      page.querySelectorAll("[data-open-fresh]").forEach((button) => button.onclick = () => { leadStatusFilter = "fresh"; renderCustomRecords(); });
       if (String(tab.name).trim().toLowerCase() === "blogerlik leadlari bolalar") attachYbaInviteActions(visible);
       document.querySelectorAll(".custom-record-edit").forEach((button) => button.onclick = () => {
         const record = recordById.get(button.dataset.recordId);
