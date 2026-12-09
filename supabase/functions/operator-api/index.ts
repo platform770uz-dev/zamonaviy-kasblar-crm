@@ -14,6 +14,10 @@
 // operator_commissions and operator_payouts — so this function only shows the numbers, tells the operator about a new
 // deal, and lets the owner mark a payout or add a past deal by hand.
 //
+// «Yangi lidlar» (owner, 2026-12-09: the CRM column «Свежие лиды» in this panel too): applications nobody has called
+// yet, or left again after the last call — freshOf, the same rule as freshLeadInfo in the CRM's app.js. state returns
+// the free ones (names and sources only, as the queue does) and marks the operator's own leads with `fresh`.
+//
 // Doors: /api/<action> — the Mini App; header x-telegram-init-data signed with EDUTEACH_BOT_TOKEN; only an operator the
 // owner accepted (skript_operatorlar.holat = 'faol') or an owner. ?tick=1 — the cron, x-crm-secret = crm_maxfiy.tg_ichki.
 // Tests: x-crm-secret + x-selftest-as: <telegram id> acts as an operator with that id; x-selftest-dry: 1 changes
@@ -39,6 +43,7 @@ const CALL_LOG_LIMIT = 30, NO_ANSWER_LIMIT = 3; // as in the CRM (app.js: callLo
 const COMMISSION_PCT = 10; // the operator's share of a deal (the same number as in the trigger sik_money_operator_commission)
 const SIK_BOT = "SuperIntellektBot"; // the parents' bot: an operator's personal link leads there
 const NEWS_FROM = 9, NEWS_TO = 21; // a new deal is told to the operator between these hours, any day
+const FRESH_MAX = 100; // «Yangi lidlar»: the free fresh leads sent in one answer, the newest first
 
 // The first REST calls of a freshly started instance are sometimes refused with 401 (PGRST303). A refused call
 // never ran, so one retry is safe for reads and writes alike.
@@ -393,10 +398,31 @@ async function openClaims(): Promise<Row[]> {
 }
 const isStudent = (lead: Lead, students: Set<string>) => students.has(lead.id) || String(lead.values?.["Статус консультации"] || "") === "student";
 
+// <fresh-rules> «Yangi lidlar» = the CRM column «Свежие лиды» (owner, 2026-12-09): an application nobody has called
+// yet, or one the person left again after the last call. The same rule as freshLeadInfo in app.js of the CRM — change
+// both sides together. at — the time of the (latest) application.
+function freshOf(lead: Lead): { at: number; repeat: boolean } | null {
+  const v = lead.values || {};
+  const status = String(v["Статус консультации"] || "new");
+  if (status === "student") return null;
+  const note = String(v["Результат последнего звонка"] || "").trim();
+  const appliedMs = Date.parse(String(v.latest_submission_time || v.created_time || "")) || Date.parse(lead.created_at || "") || 0;
+  if (!note && status === "new") return { at: appliedMs, repeat: false };
+  const applications = Math.max(1, Math.floor(Number(v.submission_count) || 1));
+  if (!note || applications < 2) return null;
+  const log = callLog(v);
+  const lastLogMs = log.length ? Date.parse(String(log[log.length - 1]?.at || "")) || 0 : 0;
+  const updatedMs = Date.parse(lead.updated_at || lead.created_at || "") || 0;
+  const again = lastLogMs ? appliedMs > lastLogMs : appliedMs >= updatedMs - 15 * 60 * 1000;
+  return again ? { at: appliedMs, repeat: true } : null;
+}
+// </fresh-rules>
+
 // A lead for the lists: no phone here (the free queue shows it), the holder's deadline when it is his.
 function leadItem(lead: Lead, nowMs: number, claim: Row | null) {
   const v = lead.values || {};
   const q = leadQueueItem(lead, nowMs, false);
+  const fresh = freshOf(lead);
   const status = text(v["Статус консультации"], 20) || "new";
   const nextMs = Date.parse(String(v["Время повторной связи"] || ""));
   const meetingMs = Date.parse(String(surveyOf(v).meetingAt || ""));
@@ -414,6 +440,7 @@ function leadItem(lead: Lead, nowMs: number, claim: Row | null) {
     meeting: status === "booked" && Number.isFinite(meetingMs) ? iso(meetingMs) : null,
     visited_at: visit && Number.isFinite(Date.parse(String(visit.at))) ? String(visit.at) : null,
     calls: log.length,
+    fresh: fresh ? { at: fresh.at ? iso(fresh.at) : null, repeat: fresh.repeat } : null,
     ...(claim ? {
       taken_at: String(claim.taken_at), my_calls: Number(claim.calls) || 0,
       due: due === null ? null : iso(due), deadline: due === null ? null : iso(deadlineOf(due)),
@@ -429,6 +456,12 @@ function sortItems(items: Row[], nowMs: number, waiting: "time" | "fresh") {
     if (b._q) return 1;
     return waiting === "time" ? a._wait - b._wait : b._updated - a._updated;
   });
+  return items.map(({ _q, _wait, _updated, ...rest }) => rest);
+}
+// «Yangi lidlar»: the newest application first, as in the CRM column.
+function sortFresh(items: Row[]) {
+  const at = (x: Row) => Date.parse(String(x.fresh?.at || "")) || 0;
+  items.sort((a, b) => at(b) - at(a));
   return items.map(({ _q, _wait, _updated, ...rest }) => rest);
 }
 
@@ -490,11 +523,17 @@ async function apiState(me: Who) {
     if (lead && !isStudent(lead, students)) mine.push(leadItem(lead, nowMs, c));
   }
   let free = 0;
-  for (const lead of leads.values()) if (!taken.has(lead.id) && !isStudent(lead, students)) free++;
+  const freshFree: Row[] = []; // «Yangi lidlar»: the free leads nobody has called yet
+  for (const lead of leads.values()) {
+    if (taken.has(lead.id) || isStudent(lead, students)) continue;
+    free++;
+    if (freshOf(lead)) freshFree.push(leadItem(lead, nowMs, null));
+  }
   if (!dryOut() && me.role === "operator") await db.from("skript_operatorlar").update({ oxirgi_kirish: iso(nowMs) }).eq("chat_id", me.id).eq("holat", "faol");
   return {
     me: { id: me.id, name: me.name, role: me.role }, live,
     mine: sortItems(mine, nowMs, "time"), free,
+    fresh_free: sortFresh(freshFree).slice(0, FRESH_MAX), fresh_free_total: freshFree.length,
     limit: TAKE_LIMIT, uncalled: mineClaims.filter((c) => !(Number(c.calls) > 0)).length,
     calls_today: callsToday, work: { from: WORK_FROM, to: WORK_TO }, now: iso(nowMs),
     money, pct: COMMISSION_PCT, link: linkOf(me),
