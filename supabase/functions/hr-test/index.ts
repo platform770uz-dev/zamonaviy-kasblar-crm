@@ -1,4 +1,5 @@
-// hr.superayiq.uz — приём теста кандидата (вакансия «Haydovchi-menejer», Фергана).
+// hr.superayiq.uz — приём теста кандидата (вакансия «Sotuv menejeri», Фергана; до 2026-12-09 — «Haydovchi-menejer»).
+// С 2026-12-09 своя машина не нужна: вопросов про авто, права и топливо в анкете нет (старые ответы с ними просто не читаются).
 // Сайт присылает выбранные варианты и время ответов; баллы считаются здесь по ключу из hr_test_config
 // (ключа нет ни на сайте, ни в этом публичном репозитории). Итог пишется во вкладку CRM «Вакансии Facebook» —
 // в ту же папку раздела «Вакансии», что и кандидаты из лид-формы. Если кандидат с тем же телефоном там уже есть
@@ -21,12 +22,9 @@ type Answer = { q: string; o: string; ms: number };
 // Анкета: вопрос — ключ в «Ответы формы» (по нему CRM даёт подписи и цвета: своё авто, полный день, возраст…),
 // варианты — короткий текст ответа. stop — ответы жёсткого отсева (сайт с ними дальше не пускает).
 const ANKETA: Record<string, { q: string; o: Record<string, string>; stop?: string[] }> = {
-  car: { q: "shaxsiy avtomobilingiz bormi?", o: { own: "ha, o‘zimniki", family: "oilamizniki, doim o‘zi haydaydi", sometimes: "yo‘q, ba’zan qarindoshlarinikini oladi", no: "yo‘q" }, stop: ["sometimes", "no"] },
-  license: { q: "haydovchilik guvohnomangiz bormi?", o: { "1plus": "ha, 1 yildan ko‘p", less: "ha, 1 yildan kam", no: "yo‘q" }, stop: ["less", "no"] },
   schedule: { q: "dushanbadan shanbagacha to‘liq kun ishlay olasizmi?", o: { full: "ha, haftasiga 5–6 kun", half: "faqat yarim kun", weekend: "faqat dam olish kunlari", side: "boshqa ishi bor" }, stop: ["half", "weekend", "side"] },
   age: { q: "yoshingiz nechada?", o: { "18": "18–20", "21": "21–25", "26": "26–30", "31": "31–40", "41": "41–50", "51": "51 va undan katta" } },
   place: { q: "qayerda yashaysiz?", o: { fargona: "Farg‘ona shahri", margilon: "Marg‘ilon", quvasoy: "Quvasoy", fargona_t: "Farg‘ona tumani", toshloq: "Toshloq tumani", oltiariq: "Oltiariq tumani", qoshtepa: "Qo‘shtepa tumani", other: "boshqa joy" } },
-  fuel: { q: "avtomobilingiz qaysi yoqilg‘ida yuradi?", o: { benzin: "benzin", metan: "metan", propan: "propan", elektr: "elektr yoki gibrid" } },
   exp: { q: "sotuv yoki mijozlar bilan ishlash tajribangiz bormi?", o: { no: "yo‘q, o‘rganmoqchi", lt1: "1 yilgacha", "1to3": "1–3 yil", gt3: "3 yildan ko‘p" } },
   uz: { q: "o‘zbek tilida qanday gaplashasiz?", o: { free: "erkin", good: "yaxshi", mid: "o‘rtacha" } },
   ru: { q: "rus tilida qanday gaplashasiz?", o: { free: "erkin", good: "yaxshi", mid: "o‘rtacha", none: "bilmayman" } },
@@ -149,8 +147,6 @@ Deno.serve(async (req: Request) => {
     if (!(v in def.o)) return reply(origin, { ok: false, error: `anketa ${id}` }, 400);
     if (def.stop?.includes(v)) stopped ||= id;
   }
-  const model = clean(anketa.model, 60);
-  if (model.length < 2) return reply(origin, { ok: false, error: "anketa model" }, 400);
   const qIds = Object.keys(cfg.scores).sort();
   const testRaw = Array.isArray(body.test) ? body.test : [];
   const test: Answer[] = [];
@@ -189,10 +185,8 @@ Deno.serve(async (req: Request) => {
   if (verdict.notes.length) testKeys["Замечания по тесту"] = verdict.notes.join("; ");
   const placeText = ANKETA.place.o[String(anketa.place)] + (clean(anketa.mahalla, 60) ? ` · ${clean(anketa.mahalla, 60)}` : "");
   const siteAnswers: Record<string, string> = {};
-  for (const id of ["age", "car", "license", "schedule"]) siteAnswers[ANKETA[id].q] = ANKETA[id].o[String(anketa[id])];
+  for (const id of ["age", "schedule"]) siteAnswers[ANKETA[id].q] = ANKETA[id].o[String(anketa[id])];
   siteAnswers[ANKETA.place.q] = placeText;
-  siteAnswers["avtomobilingiz markasi va yili?"] = model;
-  siteAnswers[ANKETA.fuel.q] = ANKETA.fuel.o[String(anketa.fuel)];
   siteAnswers[ANKETA.exp.q] = ANKETA.exp.o[String(anketa.exp)];
   const lastJob = clean(anketa.lastjob, 120);
   if (lastJob) siteAnswers["oxirgi ish joyi va lavozimi"] = lastJob;
@@ -275,7 +269,7 @@ Deno.serve(async (req: Request) => {
       `📞 +998${phone9}`,
       `${mark} <b>${verdict.level}</b> · ${r.pct}%`,
       `Гибкость ${flex}/${flexMax} · общение ${r.per.talk ?? 0}/${r.max.talk ?? 0} · условия ${r.termsRight}/3`,
-      `🚗 ${esc(model)} · ${esc(ANKETA.fuel.o[String(anketa.fuel)])} · ${esc(ANKETA.age.o[String(anketa.age)])} · ${esc(placeText)}`,
+      `📍 ${esc(ANKETA.age.o[String(anketa.age)])} yosh · ${esc(placeText)} · ${esc(ANKETA.exp.o[String(anketa.exp)])}`,
       ...(verdict.notes.length ? [`⚠️ ${esc(verdict.notes.join("; "))}`] : []),
       ...(merged ? ["ℹ️ Раньше оставлял заявку через лид-форму — тест добавлен в его карточку"] : []),
       "",
