@@ -1378,3 +1378,7 @@ h1,h2,h3{color:var(--navy)}
 button.call-queue-stat{padding:0;border:0;background:none;font-family:inherit;cursor:pointer;text-align:left}
 button.call-queue-stat span{text-decoration:underline dotted;text-underline-offset:3px}
 .call-queue-stat.is-fresh.has-fresh b{color:#ff7a00}
+
+/* ---------- superayiq-10: «Приложение B2B» в меню — рабочая панель бота B2B в новой вкладке (2026-12-10) ---------- */
+.nav-ext{margin-left:auto;font-size:13px;opacity:.6}
+.nav-item:hover .nav-ext{opacity:1;color:var(--orange)}

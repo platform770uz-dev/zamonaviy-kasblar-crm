@@ -58,6 +58,11 @@ export const uzPhrases = {
   // SUPER AYIQ (2026-11-30)
   "Кабинет команды SUPER AYIQ": "SUPER AYIQ jamoasi kabineti", "Войти через Google": "Google orqali kirish",
   "Доступ": "Kirish huquqlari", "Этот раздел вам не открыт": "Bu bo‘lim siz uchun ochilmagan",
+  // Приложение B2B в меню (2026-12-10)
+  "Приложение B2B": "B2B ilovasi", "Открываю приложение B2B…": "B2B ilovasi ochilmoqda…",
+  "Рабочая панель бота SUPER AYIQ B2B: бизнесы, карта, встречи. Откроется в новой вкладке, сразу под вами": "SUPER AYIQ B2B botining ish paneli: bizneslar, xarita, uchrashuvlar. Yangi oynada, darhol siz nomingizdan ochiladi",
+  "Не удалось открыть приложение B2B": "B2B ilovasini ochib bo‘lmadi",
+  "Браузер не дал открыть новую вкладку. Разрешите всплывающие окна для CRM": "Brauzer yangi oyna ochishga ruxsat bermadi. CRM uchun qalqib chiquvchi oynalarga ruxsat bering",
   "Запрос отправлен руководителю": "So‘rov rahbarga yuborildi", "Доступ закрыт": "Kirish yopilgan",
   "Руководитель подтвердит вход в Telegram. Как только он нажмёт «Ruxsat berish», CRM откроется сама.": "Rahbar Telegram’da tasdiqlaydi. U «Ruxsat berish»ni bosishi bilan CRM o‘zi ochiladi.",
   "Руководитель закрыл вход для этого аккаунта. Если это ошибка — напишите ему.": "Rahbar bu akkaunt uchun kirishni yopgan. Xato bo‘lsa — unga yozing.",

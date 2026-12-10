@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-46";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-48";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -159,6 +159,7 @@ function applySectionNav() {
   });
   $("navArchive")?.classList.toggle("hidden", !["bloggers", "hr", "shows", "autopilot"].some(canPage));
   if (isGoogleStaff()) { $("newCustomTab")?.classList.add("hidden"); $("newCustomTabMobile")?.classList.add("hidden"); }
+  $("navB2b")?.classList.toggle("hidden", !state.access?.owner); // приложение B2B открывается только владельцу
 }
 function saveView(view) {
   if (!viewMemory.ready) return;
@@ -1202,6 +1203,37 @@ $("downloadExcelTemplate").onclick = () => {
 $("addPromo").onclick = () => { $("promoDate").value = new Date().toISOString().slice(0, 10); showMessage("promoFormMessage", "", ""); $("promoDialog").showModal(); };
 $("addShow").onclick = () => { showMessage("showFormMessage", "", ""); $("showDialog").showModal(); };
 $("newCustomTab").onclick = () => { showMessage("customTabMessage", "", ""); $("customTabDialog").showModal(); };
+// ---------- Приложение B2B (с 2026-12-10) ----------
+// «Приложение B2B» в меню (только владельцу) открывает рабочую панель бота @superayiqb2b_bot в новой вкладке, сразу под
+// владельцем: функция crm-b2b-link по входу в CRM отдаёт ссылку с подписанным входом Telegram (действует 12 часов).
+$("navB2b").onclick = async () => {
+  // Вкладку открываем сразу по нажатию: открытую после ответа функции браузер посчитал бы всплывающим окном.
+  const win = window.open("", "_blank");
+  if (!win) { toast("Браузер не дал открыть новую вкладку. Разрешите всплывающие окна для CRM"); return; }
+  try {
+    win.opener = null;
+    const opening = "Открываю приложение B2B…";
+    win.document.title = "SUPER AYIQ B2B";
+    win.document.body.style.cssText = "font:16px/1.5 system-ui,sans-serif;padding:32px;color:#0d2557";
+    win.document.body.textContent = state.language === "uz" ? uzText(opening) : opening;
+  } catch { /* надпись в пустой вкладке не обязательна */ }
+  try {
+    const token = (await db.auth.getSession()).data?.session?.access_token;
+    if (!token) throw new Error("no_session");
+    const response = await fetch(config.url + "/functions/v1/crm-b2b-link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: config.publishableKey, Authorization: "Bearer " + token },
+      body: JSON.stringify({ lang: state.language === "ru" ? "ru" : "uz" }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.url) throw new Error(result.error || "http_" + response.status);
+    win.location.replace(result.url);
+  } catch (error) {
+    try { win.close(); } catch { /* вкладку уже закрыли */ }
+    toast("Не удалось открыть приложение B2B");
+    console.warn("B2B app link failed:", error?.message || error);
+  }
+};
 function closeMobileMore() {
   $("mobileMoreSheet").classList.add("hidden");
   $("mobileMore").setAttribute("aria-expanded", "false");
