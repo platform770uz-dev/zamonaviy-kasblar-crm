@@ -1379,6 +1379,26 @@ button.call-queue-stat{padding:0;border:0;background:none;font-family:inherit;cu
 button.call-queue-stat span{text-decoration:underline dotted;text-underline-offset:3px}
 .call-queue-stat.is-fresh.has-fresh b{color:#ff7a00}
 
-/* ---------- superayiq-10: «Приложение B2B» в меню — рабочая панель бота B2B в новой вкладке (2026-12-10) ---------- */
-.nav-ext{margin-left:auto;font-size:13px;opacity:.6}
-.nav-item:hover .nav-ext{opacity:1;color:var(--orange)}
+/* ---------- superayiq-10: раздел «Приложение B2B» — рабочая панель бота B2B во фрейме, на всю ширину (2026-12-10) ----------
+   Страница — столбец высотой с окно: заголовок сверху, приложение занимает остальное (58 — высота верхней панели CRM). */
+.workspace:has(#b2bPage.active){width:100%;max-width:none;padding:18px 24px 20px}
+#b2bPage.active{display:flex;flex-direction:column;height:calc(100vh - 96px);height:calc(100dvh - 96px);min-height:560px}
+#b2bPage .page-heading{flex:none;align-items:center;margin-bottom:14px}
+.b2b-actions{display:flex;flex:none;gap:8px}
+.b2b-actions .button{white-space:nowrap}
+.b2b-frame-wrap{position:relative;flex:1;min-height:0;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#fff}
+.b2b-frame{display:block;width:100%;height:100%;border:0;background:#fff}
+.b2b-status{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;background:#fff;color:var(--muted);font-size:14px}
+.b2b-status.is-error{color:#b23b35}
+.b2b-status[hidden],.b2b-frame[hidden]{display:none}
+.b2b-min{display:none}
+body.b2b-max .b2b-frame-wrap{position:fixed;inset:0;z-index:1000;border:0;border-radius:0}
+body.b2b-max .b2b-min{display:flex;align-items:center;justify-content:center;position:absolute;top:8px;right:24px;z-index:2;width:40px;height:40px;border:1px solid var(--line);border-radius:50%;background:#fff;color:var(--navy);font-size:16px;box-shadow:0 4px 16px #0d255726;cursor:pointer}
+@media(max-width:1199px){#b2bPage .page-heading .subtle{display:none}}
+@media(max-width:760px){
+  .workspace:has(#b2bPage.active){padding:12px 10px calc(72px + env(safe-area-inset-bottom))}
+  #b2bPage.active{height:calc(100vh - 142px - env(safe-area-inset-bottom));height:calc(100dvh - 142px - env(safe-area-inset-bottom));min-height:480px}
+  #b2bPage .page-heading{margin-bottom:10px}
+  #b2bFull{display:none}
+  .b2b-frame-wrap{border-radius:12px}
+}

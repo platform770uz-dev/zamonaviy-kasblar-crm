@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-48";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-49";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -135,7 +135,7 @@ function statusPill(status) {
 // После обновления страницы (F5) возвращаем открытый раздел: запоминаем его в браузере.
 const viewMemoryKey = "crm.lastView.v1";
 const viewMemory = { ready: false };
-const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access"]);
+const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access", "b2b"]);
 // ---------- Доступ по разделам (вход через Google, с 2026-11-30) ----------
 // state.access — ответ crm_access_me: owner — владелец (всё); legacy — прежний вход по PIN или ссылке из бота
 // (как было до разделов); иначе Google-сотрудник: status approved и разделы sections, которые отметил владелец.
@@ -150,7 +150,7 @@ function canPage(page) {
   if (page === "hr") return state.manager || (isGoogleStaff() && canSection("vacancies"));
   if (page === "script") return canSection("script");
   if (page === "bloggers" || page === "shows" || page === "autopilot") return canSection("archive");
-  if (page === "access") return Boolean(state.access?.owner);
+  if (page === "access" || page === "b2b") return Boolean(state.access?.owner);
   return true;
 }
 function applySectionNav() {
@@ -159,7 +159,6 @@ function applySectionNav() {
   });
   $("navArchive")?.classList.toggle("hidden", !["bloggers", "hr", "shows", "autopilot"].some(canPage));
   if (isGoogleStaff()) { $("newCustomTab")?.classList.add("hidden"); $("newCustomTabMobile")?.classList.add("hidden"); }
-  $("navB2b")?.classList.toggle("hidden", !state.access?.owner); // приложение B2B открывается только владельцу
 }
 function saveView(view) {
   if (!viewMemory.ready) return;
@@ -229,6 +228,8 @@ function setPage(page) {
   if (page === "shows") renderShows();
   if (page === "autopilot") renderAutopilot();
   if (page === "access") renderAccessPage();
+  if (page === "b2b") renderB2bPage(false);
+  else document.body.classList.remove("b2b-max");
 }
 function showLogin(message, error) {
   $("sidebar").classList.add("hidden");
@@ -1204,36 +1205,105 @@ $("addPromo").onclick = () => { $("promoDate").value = new Date().toISOString().
 $("addShow").onclick = () => { showMessage("showFormMessage", "", ""); $("showDialog").showModal(); };
 $("newCustomTab").onclick = () => { showMessage("customTabMessage", "", ""); $("customTabDialog").showModal(); };
 // ---------- Приложение B2B (с 2026-12-10) ----------
-// «Приложение B2B» в меню (только владельцу) открывает рабочую панель бота @superayiqb2b_bot в новой вкладке, сразу под
-// владельцем: функция crm-b2b-link по входу в CRM отдаёт ссылку с подписанным входом Telegram (действует 12 часов).
-$("navB2b").onclick = async () => {
-  // Вкладку открываем сразу по нажатию: открытую после ответа функции браузер посчитал бы всплывающим окном.
-  const win = window.open("", "_blank");
-  if (!win) { toast("Браузер не дал открыть новую вкладку. Разрешите всплывающие окна для CRM"); return; }
+// Раздел «Приложение B2B» (только владельцу): рабочая панель бота @superayiqb2b_bot прямо в CRM, во фрейме. Функция
+// crm-b2b-link по входу в CRM отдаёт адрес приложения с подписанным входом Telegram, вход действует 12 часов.
+// На широком экране приложение само показывает вид для компьютера: меню сверху, карточки в колонки.
+const b2b = { url: "", until: 0, pending: null, gen: 0 }; // gen растёт при выходе: ответ, пришедший после выхода, не используется
+const B2B_SPARE_MS = 30 * 60 * 1000; // новый вход берём за полчаса до конца старого, чтобы он не кончился посреди работы
+const b2bFresh = (until) => Date.now() < until - B2B_SPARE_MS;
+function b2bLink(renew) {
+  if (renew) b2b.url = "";
+  if (b2b.url && b2bFresh(b2b.until)) return Promise.resolve(b2b.url);
+  if (!b2b.pending) {
+    const gen = b2b.gen;
+    const pending = (async () => {
+      const token = (await db.auth.getSession()).data?.session?.access_token;
+      if (!token) throw new Error("no_session");
+      const response = await fetch(config.url + "/functions/v1/crm-b2b-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: config.publishableKey, Authorization: "Bearer " + token },
+        body: JSON.stringify({ lang: state.language === "ru" ? "ru" : "uz" }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.url) throw new Error(result.error || "http_" + response.status);
+      if (gen !== b2b.gen) throw new Error("signed_out");
+      b2b.url = result.url;
+      b2b.until = Date.parse(result.expires_at) || Date.now() + 12 * 3600 * 1000;
+      return b2b.url;
+    })().finally(() => { if (b2b.pending === pending) b2b.pending = null; });
+    b2b.pending = pending;
+  }
+  return b2b.pending;
+}
+// Новый адрес отличается от прежнего только фрагментом (#tgWebAppData=…), а смена фрагмента не перезагружает страницу
+// во фрейме. Поэтому к адресу добавляется ?crm=<время>: так приложение каждый раз загружается заново и берёт новый вход.
+function b2bFrameUrl(url) {
+  const at = url.indexOf("#");
+  const base = at < 0 ? url : url.slice(0, at);
+  return base + (base.includes("?") ? "&" : "?") + "crm=" + Date.now() + (at < 0 ? "" : url.slice(at));
+}
+async function renderB2bPage(reload, renew) {
+  const frame = $("b2bFrame"), status = $("b2bStatus");
+  // приложение уже открыто, и вход ещё действует: не перезагружаем, чтобы не сбить место в нём
+  if (!reload && !frame.hidden && b2bFresh(Number(frame.dataset.until) || 0)) return;
+  status.classList.remove("is-error");
+  status.textContent = "Открываю приложение B2B…";
+  status.hidden = false;
+  const gen = b2b.gen;
   try {
-    win.opener = null;
-    const opening = "Открываю приложение B2B…";
-    win.document.title = "SUPER AYIQ B2B";
-    win.document.body.style.cssText = "font:16px/1.5 system-ui,sans-serif;padding:32px;color:#0d2557";
-    win.document.body.textContent = state.language === "uz" ? uzText(opening) : opening;
-  } catch { /* надпись в пустой вкладке не обязательна */ }
-  try {
-    const token = (await db.auth.getSession()).data?.session?.access_token;
-    if (!token) throw new Error("no_session");
-    const response = await fetch(config.url + "/functions/v1/crm-b2b-link", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", apikey: config.publishableKey, Authorization: "Bearer " + token },
-      body: JSON.stringify({ lang: state.language === "ru" ? "ru" : "uz" }),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.url) throw new Error(result.error || "http_" + response.status);
-    win.location.replace(result.url);
+    const url = await b2bLink(renew);
+    if (gen !== b2b.gen) return;
+    frame.dataset.until = String(b2b.until);
+    frame.hidden = false;
+    frame.src = b2bFrameUrl(url);
   } catch (error) {
-    try { win.close(); } catch { /* вкладку уже закрыли */ }
-    toast("Не удалось открыть приложение B2B");
+    if (gen !== b2b.gen) return;
+    frame.hidden = true;
+    frame.removeAttribute("src");
+    status.classList.add("is-error");
+    status.textContent = "Не удалось открыть приложение B2B. Нажмите «Обновить»";
     console.warn("B2B app link failed:", error?.message || error);
   }
+}
+// Выход из CRM страницу не перезагружает, поэтому вход владельца в приложение B2B убираем сами: и адрес, и фрейм.
+function b2bReset() {
+  b2b.gen += 1; b2b.url = ""; b2b.until = 0; b2b.pending = null;
+  const frame = $("b2bFrame");
+  frame.hidden = true;
+  frame.removeAttribute("src");
+  delete frame.dataset.until;
+  document.body.classList.remove("b2b-max");
+}
+// Вернулись на вкладку CRM, а вход в приложении скоро кончится (вкладку оставили на ночь) — открываем его с новым входом.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && $("b2bPage").classList.contains("active")) renderB2bPage(false);
+});
+$("b2bFrame").addEventListener("load", () => { if ($("b2bFrame").getAttribute("src")) $("b2bStatus").hidden = true; });
+$("b2bReload").onclick = () => renderB2bPage(true, false);
+// «На весь экран»: полноэкранный режим браузера, а где браузер его не даёт — приложение на всё окно, «✕» сворачивает.
+const b2bMaximize = (on) => document.body.classList.toggle("b2b-max", on);
+$("b2bFull").onclick = () => {
+  const frame = $("b2bFrame");
+  if (frame.hidden) return;
+  const full = frame.requestFullscreen || frame.webkitRequestFullscreen;
+  if (!full || (document.fullscreenEnabled ?? document.webkitFullscreenEnabled) === false) { b2bMaximize(true); return; }
+  // некоторые встроенные браузеры на запрос не отвечают ни «да», ни «нет» — тогда через секунду растягиваем на окно
+  const fallback = setTimeout(() => { if (!document.fullscreenElement && !document.webkitFullscreenElement) b2bMaximize(true); }, 1200);
+  const refused = () => { clearTimeout(fallback); b2bMaximize(true); };
+  try { Promise.resolve(full.call(frame)).catch(refused); } catch { refused(); }
 };
+document.addEventListener("fullscreenchange", () => { if (document.fullscreenElement) b2bMaximize(false); });
+$("b2bMin").onclick = () => b2bMaximize(false);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") b2bMaximize(false); });
+// Внутри фрейма telegram-web-app.js шлёт странице свои события Telegram. «web_app_close» — кнопка «Yopish» на экране
+// ошибки приложения (например, вход устарел): берём новый вход и загружаем приложение снова.
+window.addEventListener("message", (event) => {
+  const frame = $("b2bFrame");
+  if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+  let data = event.data;
+  if (typeof data === "string") { try { data = JSON.parse(data); } catch { return; } }
+  if (data?.eventType === "web_app_close") renderB2bPage(true, true);
+});
 function closeMobileMore() {
   $("mobileMoreSheet").classList.add("hidden");
   $("mobileMore").setAttribute("aria-expanded", "false");
@@ -3597,6 +3667,7 @@ applyLanguage();
 $("mobileLogoutBtn").onclick = () => $("logoutBtn").click();
 $("logoutBtn").onclick = async () => {
   stopAccessWait();
+  b2bReset();
   await db.auth.signOut();
   state.user = null; state.access = null;
   showLogin("Вы вышли из CRM.", false);
@@ -3701,6 +3772,7 @@ async function sendAccessRequest() {
 }
 $("accessWaitLogout").onclick = async () => {
   stopAccessWait();
+  b2bReset();
   await db.auth.signOut();
   state.user = null; state.access = null;
   hideAccessWait();

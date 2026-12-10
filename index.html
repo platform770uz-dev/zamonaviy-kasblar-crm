@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="./styles.css?v=polish-48">
+  <link rel="stylesheet" href="./styles.css?v=polish-49">
 </head>
 <body>
   <div class="app-shell">
@@ -22,7 +22,7 @@
       <nav class="side-nav" aria-label="Основные разделы">
         <button class="nav-item" data-view="dashboard" data-excel="1"><span class="nav-icon">▦</span><span>Дашборд</span></button>
         <button class="nav-item" data-view="script" data-excel="1"><span class="nav-icon">§</span><span>Скрипт</span></button>
-        <button class="nav-item hidden" id="navB2b" type="button" data-excel="1" title="Рабочая панель бота SUPER AYIQ B2B: бизнесы, карта, встречи. Откроется в новой вкладке, сразу под вами"><span class="nav-icon">◈</span><span>Приложение B2B</span><span class="nav-ext" aria-hidden="true">↗</span></button>
+        <button class="nav-item hidden" data-view="b2b" id="navB2b" data-excel="1" title="Рабочая панель бота SUPER AYIQ B2B: бизнесы, карта, встречи, сделки"><span class="nav-icon">◈</span><span>Приложение B2B</span></button>
         <button class="nav-item hidden" data-view="access" id="navAccess"><span class="nav-icon">⚿</span><span>Доступ</span></button>
         <details class="nav-archive" id="navArchive">
           <summary class="nav-archive-summary"><span class="nav-icon">▤</span><span>Архив</span><span class="nav-archive-arrow" aria-hidden="true">›</span></summary>
@@ -106,6 +106,11 @@
         <section class="page" id="dashboardPage"></section>
         <section class="page" id="scriptPage"></section>
         <section class="page" id="accessPage"></section>
+        <section class="page" id="b2bPage">
+          <div class="page-heading"><div><p class="eyebrow">SUPER AYIQ B2B</p><h1>Приложение B2B</h1><p class="subtle">Бизнесы, карта, встречи и сделки менеджеров — то же приложение, что в Telegram.</p></div>
+            <div class="b2b-actions"><button class="button secondary" type="button" id="b2bReload"><span aria-hidden="true">↻</span><span>Обновить</span></button><button class="button secondary" type="button" id="b2bFull"><span aria-hidden="true">⛶</span><span>На весь экран</span></button></div></div>
+          <div class="b2b-frame-wrap"><div class="b2b-status" id="b2bStatus" role="status">Открываю приложение B2B…</div><iframe class="b2b-frame" id="b2bFrame" title="Приложение B2B" allow="geolocation; clipboard-write" referrerpolicy="no-referrer" hidden></iframe><button class="b2b-min" type="button" id="b2bMin" title="Свернуть" aria-label="Свернуть">✕</button></div>
+        </section>
 
         <section class="page" id="leadsPage">
           <div class="page-heading"><div><p class="eyebrow">HR</p><h1 data-i18n="hrTitle">Вакансии</h1><p class="subtle" data-i18n="hrSubtitle">Каждая кампания — своя папка. Новая кампания появляется здесь сама.</p></div></div>
@@ -191,7 +196,7 @@
   <div class="toast hidden" id="toast" role="status"></div>
   <script>window.SUPABASE_CONFIG={url:"https://uzivivmrixstxjvzkksz.supabase.co",publishableKey:"sb_publishable_8z5WQbInjqHDvigfDSOcuQ_FOq7LQWJ",googleLogin:true,pinLogin:false};</script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-  <script type="module" src="./app.js?v=polish-48"></script>
+  <script type="module" src="./app.js?v=polish-49"></script>
   <script type="module" src="./yba-results-panel.js?v=payment-receipt-1"></script>
   <script type="module" src="./intellekt-lab-results.js?v=20261026-2"></script>
   <script type="module" src="./nav-archive.js?v=polish-31"></script>
