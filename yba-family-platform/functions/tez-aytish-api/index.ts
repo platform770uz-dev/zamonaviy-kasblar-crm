@@ -13,7 +13,7 @@
 //               result is stored with the student, the group, the lesson date and its stars, and the voice is not kept.
 //               meta.home marks the homework said at home from the family bot @kidscast_bot: whoever is linked to the
 //               student there may send it, the tongue twister must belong to the module of that lesson's week, the
-//               group's next lesson must not have opened yet, and each tongue twister is checked once (kind 'home';
+//               group's next lesson must not have opened yet, and each tongue twister may be tried until it is passed, up to HOME_TRIES times (kind 'home';
 //               what counts as homework and the mass it gives are decided by tez-aytish-profile).
 //               A check from the parents' bot of Super Intellekt Kids (@SuperIntellektBot, Mini App data signed with
 //               SIK_LITE_BOT_TOKEN) is the child's one daily tongue twister (page ?lite=1): sik-lite (project
@@ -60,6 +60,7 @@ const FAMILY_BOT_TOKEN = (Deno.env.get('KIDSCAST_BOT_TOKEN') ?? '').trim();
 const LITE_BOT_TOKEN = (Deno.env.get('SIK_LITE_BOT_TOKEN') ?? '').trim();
 const SIK_DZ_URL = 'https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/sik-lite?dz=1';
 const LITE_DAILY_CHECKS = 30;
+const HOME_TRIES = 5; // homework at home: tries of one tongue twister until it is passed
 const TZ_MS = 5 * 3600_000; // Asia/Tashkent is UTC+5 all year
 const AZ_KEY = Deno.env.get('AZURE_SPEECH_KEY') ?? '';
 const AZ_REGION = (Deno.env.get('AZURE_SPEECH_REGION') ?? '').trim().toLowerCase().replace(/\s+/g, '');
@@ -382,8 +383,12 @@ async function homeStudent(telegramId: number, studentId: string, lessonKey: str
   const { data: m } = await db.from('tez_aytish_modules').select('twister_ids').eq('id', w.module_id).maybeSingle();
   if (!((m?.twister_ids ?? []).map(Number).includes(twisterId))) return { error: 'not_in_homework' };
   const { data: old } = await db.from('tez_aytish_attempts').select('id').eq('student_id', s.id).eq('lesson_key', lessonKey)
-    .eq('twister_id', twisterId).eq('kind', 'home').eq('stt_status', 'Success').limit(1);
+    .eq('twister_id', twisterId).eq('kind', 'home').eq('stt_status', 'Success').eq('passed', true).limit(1);
   if (old?.length) return { error: 'already_checked' };
+  // A tongue twister that was not passed may be said again (2026-12-12), at most HOME_TRIES times for that lesson.
+  const { count: tries } = await db.from('tez_aytish_attempts').select('id', { count: 'exact', head: true }).eq('student_id', s.id)
+    .eq('lesson_key', lessonKey).eq('twister_id', twisterId).eq('kind', 'home').eq('stt_status', 'Success');
+  if ((tries ?? 0) >= HOME_TRIES) return { error: 'already_checked' };
   return { id: String(s.id), groupId: String(s.group_id) };
 }
 // Stars of a 'tez' card: every word right in time 3, right with a word only nearly right 2, right but slower than
@@ -471,6 +476,12 @@ async function selftest(req: Request) {
       [15, 'Besh mis bargash, besh mis bargashning ichida besh ming mis bargash.', true, { ms: 4700, stars: 2 }],
       [18, u18, true, { ms: 3983, stars: 3 }],
       [18, u18, true, { ms: 6801, stars: 1 }],
+      // what the recogniser wrote for the children's right readings at home (aliases of 2026-12-12)
+      [19, "Temir bilan yo'lchi temiryo'lchi temiryo'lchiga aytib ko'rchi", true, { ms: 5412, stars: 3 }],
+      [19, "Temur bilan yo'lchi Temur yo'lchi Temur yo'lchiga aytib ko'r-chi", true, { ms: 5361, stars: 3 }],
+      [15, 'Besh musbarkash, besh musbarkashning ichida besh ming musbarkash.', true, { ms: 5781, stars: 3 }],
+      [12, 'Sokir shifokorlarning shart-sharoitini shoshilmasdan sharhladi.', true, { ms: 4032, stars: 3 }],
+      [12, 'Shogird shifokorlarning shars-sharoitini shoshilmasdan shaxladi', false],
       // real lesson readings that stay wrong, and someone else's voice (no word of the tongue twister: not an attempt)
       [7, "Bo'ldi, bo'ldi.", false, { status: 'NoMatch' }],
       [7, "Cho'ri tayilgan choynakka choyni shamalab soldi.", false, { status: 'Success' }],
@@ -1190,14 +1201,18 @@ type Aliases = Record<string, string[]>;
 // What the recogniser writes for some words even when they are said right: seen on the teacher's own studio samples
 // (with these all 20 pass with full stars; without them 5 failed and 3 lost a star) and, for «sharqladi», in most of
 // the children's readings. Such a form counts as the word said right. A form with a space is one word written as two.
+// Added 2026-12-12 from the children's home readings (most of them were failed on one such word):
+// «sokir», «mus» and, in tongue twister 19, «temir»/«Temur» — the recogniser cannot tell the name from the word.
 const ALIASES: Record<number, Aliases> = {
   7: { chori: ["cho'ri"], choyni: ['choyini'] },
   8: { "to'rg'ayni": ["to'rag'ayni"] },
   9: { sovqotadimi: ['sovuq qotadimi'] },
   11: { bobo: ['bobbo'] },
-  12: { sharhladi: ['shartladi', 'sharqladi'] },
+  12: { shokir: ['sokir'], sharhladi: ['shartladi', 'sharqladi'] },
   14: { qattiq: ['qattiqmi'], paxtani: ['paxtari'] },
+  15: { mis: ['mus'] },
   17: { "ko'rk": ["cho'rk"] },
+  19: { temur: ['temir'], "temiryo'lchi": ["temur yo'lchi"], "temiryo'lchiga": ["temur yo'lchiga"] },
 };
 // One reading of the tongue twister is looked for inside everything that was heard. Words before it (a start
 // signal, a false start) and after it (a second reading, talk) cost nothing, and of equally good readings the first
