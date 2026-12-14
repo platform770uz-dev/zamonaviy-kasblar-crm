@@ -438,6 +438,24 @@ export const uzPhrases = {
   "Квитанция отменена — отправлять нельзя.": "Kvitansiya bekor qilingan — yuborib bo‘lmaydi.",
   "Бот родителей не настроен: нет SIK_LITE_BOT_TOKEN.": "Ota-onalar boti sozlanmagan: SIK_LITE_BOT_TOKEN yo‘q.",
   "Не получилось отправить квитанцию родителю. Попробуйте ещё раз.": "Kvitansiyani ota-onaga yuborib bo‘lmadi. Qayta urinib ko‘ring.",
+  // «Chiqim» — расходы в блоке «Поступления» (2026-12-14)
+  "+ Расход": "+ Chiqim", "Расходы": "Chiqimlar", "Зарплаты, реклама, прочее": "Maosh, reklama, boshqa",
+  "Расходы месяца": "Oy chiqimlari", "Прочее": "Boshqa",
+  "В этом месяце расходов нет. Нажмите «+ Расход», чтобы записать зарплату, рекламу или другой расход.": "Bu oyda chiqim yo‘q. Maosh, reklama yoki boshqa chiqimni yozish uchun «+ Chiqim» tugmasini bosing.",
+  "Удалить расход": "Chiqimni o‘chirish", "Новый расход": "Yangi chiqim", "Зарплата, реклама или другой расход": "Maosh, reklama yoki boshqa chiqim",
+  "Статья расхода": "Chiqim turi", "Сумма (so‘m)": "Summa (so‘m)", "Дата": "Sana",
+  "Кому (сотрудник)": "Kimga (xodim)", "Имя сотрудника": "Xodimning ismi",
+  "Где реклама (необязательно)": "Reklama qayerda (ixtiyoriy)", "Например: бумага, маркеры, аренда зала": "Masalan: qog‘oz, marker, zal ijarasi",
+  "10% операторам и 20% учителям CRM считает сама — их сюда не вносите.": "Operatorlarning 10% va ustozlarning 20% ini CRM o‘zi hisoblaydi — ularni bu yerga kiritmang.",
+  "Реклама за месяц или за одну кампанию — как вам удобнее.": "Oylik yoki bitta kampaniya uchun reklama — qanday qulay bo‘lsa.",
+  "Материалы, аренда, связь и всё остальное.": "Materiallar, ijara, aloqa va boshqa hamma narsa.",
+  "Укажите сумму.": "Summani kiriting.", "Напишите, кому выплата.": "Kimga to‘langanini yozing.", "Напишите, за что расход.": "Chiqim nima uchun ekanini yozing.",
+  "Дата не может быть в будущем.": "Sana kelajakda bo‘lishi mumkin emas.",
+  "Проверьте дату: не в будущем и не раньше чем год назад.": "Sanani tekshiring: kelajakda emas va bir yildan oldin emas.",
+  "Расход записан": "Chiqim yozildi", "Удалить расход?": "Chiqimni o‘chirasizmi?", "Расход удалён": "Chiqim o‘chirildi",
+  "Расход пропадёт из отчёта и из чистой прибыли. В базе он останется как отменённый.": "Chiqim hisobotdan va sof foydadan chiqadi. Bazada bekor qilingan holda qoladi.",
+  "Расход не найден — возможно, его уже удалили. Обновите страницу.": "Chiqim topilmadi — ehtimol, u allaqachon o‘chirilgan. Sahifani yangilang.",
+  "Пустое поле — план не задан. Расходы записывайте кнопкой «+ Расход».": "Bo‘sh maydon — reja belgilanmagan. Chiqimlarni «+ Chiqim» tugmasi bilan yozing.",
 };
 
 export const uzPatterns = [

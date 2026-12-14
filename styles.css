@@ -1402,3 +1402,26 @@ body.b2b-max .b2b-min{display:flex;align-items:center;justify-content:center;pos
   #b2bFull{display:none}
   .b2b-frame-wrap{border-radius:12px}
 }
+
+/* ---------- superayiq-11: «Chiqim» — расходы в блоке «Поступления»: «+ Расход», список расходов месяца, окно расхода (2026-12-14) ---------- */
+.money-plan-actions{display:flex;flex-wrap:wrap;gap:8px}
+.money-add-expense{white-space:nowrap}
+.money-expenses{margin:0 0 14px}
+.money-expense-sums{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
+.money-expense-sum{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border-radius:999px;background:#f1f3f7;color:#3c4660;font-size:12.5px;font-weight:600}
+.money-expense-sum b{color:var(--navy);font-weight:800;white-space:nowrap}
+.money-expense-sum.is-salary{background:#eef2ff}
+.money-expense-sum.is-ads{background:#fff3e0}
+.money-expense-empty{margin:8px 0 0;font-size:13px;line-height:1.45}
+.money-expense-cat{font-weight:700}
+.money-expense-cat.is-salary{color:var(--blue)}
+.money-expense-cat.is-ads{color:#a35a00}
+.money-expense-cat.is-other{color:#59627a}
+.money-row-main .money-expense-note{color:#3c4660}
+.money-expense-amount{font-size:14px;white-space:nowrap;color:#a63834}
+.money-expense-cats{display:flex;flex-wrap:wrap;gap:6px}
+.money-expense-cats .money-filter{min-height:40px;padding:0 16px;font-size:14px}
+.money-expense-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.money-expense-dialog .callback-calendar select{height:44px;width:100%;min-width:0;border:1px solid #d9dce0;border-radius:10px;padding:0 10px;background:#fff;color:inherit;font:inherit;font-size:15px}
+.money-expense-dialog .callback-calendar input{width:100%;min-width:0}
+@media(max-width:520px){.money-expense-pair{grid-template-columns:1fr}}

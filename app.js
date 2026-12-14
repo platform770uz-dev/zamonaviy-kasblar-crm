@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-49";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-51";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -2214,7 +2214,13 @@ async function renderMoneyBlock(host) {
   const edit = dashboardEl("button", "button secondary money-edit", plan ? "Изменить" : "Задать план");
   edit.type = "button";
   edit.onclick = () => openMoneyMonthDialog(month, report, () => renderMoneyBlock(host));
-  planHead.append(planLabel, edit);
+  // «Chiqim» (решение владельца 2026-12-14): кнопка расхода — рядом с планом; после записи открывается месяц расхода.
+  const addExpense = dashboardEl("button", "button primary money-edit money-add-expense", "+ Расход");
+  addExpense.type = "button";
+  addExpense.onclick = () => openExpenseDialog(month, report, (key) => { dashboardState.month = key; renderMoneyBlock(host); });
+  const planActions = dashboardEl("div", "money-plan-actions");
+  planActions.append(edit, addExpense);
+  planHead.append(planLabel, planActions);
   planBox.appendChild(planHead);
   if (plan) {
     const pct = Math.round(total / plan * 100);
@@ -2241,22 +2247,20 @@ async function renderMoneyBlock(host) {
   main.append(totalBox, planBox);
   host.appendChild(main);
 
+  // Расходы: 10% операторам и 20% учителям база начисляет сама, остальное — «Chiqim» (зарплаты, реклама, прочее).
   const expenses = report.expenses || {};
   const operators = Number(expenses.operators) || 0, teachers = Number(expenses.teachers) || 0;
-  const ads = expenses.ads == null ? null : Number(expenses.ads);
-  const profit = total - operators - teachers - (ads || 0);
+  const chiqim = Number(expenses.chiqim) || 0;
+  const profit = total - operators - teachers - chiqim;
   const tiles = dashboardEl("div", "dash-tiles money-tiles");
-  const adsTile = dashboardTile("Реклама", ads == null ? "—" : moneyText(ads), ads == null ? "Нажмите, чтобы ввести" : "Введено вручную");
-  adsTile.classList.add("is-clickable"); adsTile.tabIndex = 0; adsTile.setAttribute("role", "button");
-  adsTile.onclick = () => openMoneyMonthDialog(month, report, () => renderMoneyBlock(host));
-  adsTile.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); adsTile.click(); } };
   tiles.append(
     dashboardTile("Операторам 10%", moneyText(operators), "Начислено за месяц"),
     dashboardTile("Учителям 20%", moneyText(teachers), "Начислено за месяц"),
-    adsTile,
+    dashboardTile("Расходы", moneyText(chiqim), "Зарплаты, реклама, прочее"),
     dashboardTile("Чистая прибыль", moneyText(profit), "Поступления минус расходы", profit >= 0 ? "good" : "bad"),
   );
   host.appendChild(tiles);
+  host.appendChild(moneyExpensesList(report, () => renderMoneyBlock(host)));
 
   const grid = dashboardEl("div", "money-grid");
   grid.append(
@@ -2406,6 +2410,192 @@ function openMoneyCancelDialog(item, onDone) {
   };
   dialog.showModal();
 }
+// ---------- «Chiqim»: расходы месяца (решения владельца 2026-12-14, опрос) ----------
+// Кнопка «+ Расход» рядом с «Задать план»; статьи — зарплата сотрудников, реклама (вместо прежней плитки «Реклама»),
+// материалы и прочее. 10% операторам и 20% учителям база считает сама — в «Chiqim» их не вносят. Вносят руководитель
+// и сотрудники с разделом «Поступления» (crm_expense_add); «Удалить» ничего не стирает (crm_expense_cancel).
+const moneyExpenseLabels = { salary: "Зарплата", ads: "Реклама", other: "Прочее" };
+const moneyExpenseWho = {
+  salary: ["Кому (сотрудник)", "Имя сотрудника"],
+  ads: ["Где реклама (необязательно)", "Instagram, Facebook, Telegram…"],
+  other: ["За что", "Например: бумага, маркеры, аренда зала"],
+};
+const moneyExpenseHints = {
+  salary: "10% операторам и 20% учителям CRM считает сама — их сюда не вносите.",
+  ads: "Реклама за месяц или за одну кампанию — как вам удобнее.",
+  other: "Материалы, аренда, связь и всё остальное.",
+};
+// Подсказку в поле (placeholder) наблюдатель перевода не видит, если она меняется после показа — переводим сами.
+function moneyTr(text) { return state.language === "uz" ? uzText(text) : text; }
+function moneyExpensesList(report, onChange) {
+  const items = Array.isArray(report.expense_items) ? report.expense_items : [];
+  const expenses = report.expenses || {};
+  const list = dashboardEl("section", "money-list money-expenses");
+  const head = dashboardEl("div", "money-list-head");
+  const title = dashboardEl("h3"); title.append(dashboardEl("span", "", "Расходы месяца"), " ", dashboardEl("small", "", String(items.length)));
+  head.appendChild(title);
+  const sums = dashboardEl("div", "money-expense-sums");
+  for (const key of ["salary", "ads", "other"]) {
+    const sum = dashboardEl("span", "money-expense-sum is-" + key);
+    sum.append(dashboardEl("span", "", moneyExpenseLabels[key]), " ", dashboardEl("b", "", moneyText(expenses[key])));
+    sums.appendChild(sum);
+  }
+  head.appendChild(sums);
+  list.appendChild(head);
+  if (!items.length) {
+    list.appendChild(dashboardEl("p", "subtle money-expense-empty", "В этом месяце расходов нет. Нажмите «+ Расход», чтобы записать зарплату, рекламу или другой расход."));
+    return list;
+  }
+  const body = dashboardEl("div", "money-rows");
+  let open = false;
+  const row = (item) => {
+    const node = dashboardEl("div", "money-row money-expense-row");
+    const main = dashboardEl("div", "money-row-main");
+    main.appendChild(dashboardEl("b", "money-row-who", String(item.recipient || "").trim() || moneyExpenseLabels[item.category] || "—"));
+    const what = dashboardEl("small", "money-row-what");
+    what.append(dashboardEl("b", "", moneyDayText(item.at)), " · ", dashboardEl("span", "money-expense-cat is-" + item.category, moneyExpenseLabels[item.category] || item.category));
+    if (item.method && moneyMethodLabels[item.method]) what.append(" · ", dashboardEl("span", "", moneyMethodLabels[item.method]));
+    main.appendChild(what);
+    if (item.note) main.appendChild(dashboardEl("small", "money-expense-note", String(item.note)));
+    const by = dashboardEl("small", "money-row-by");
+    by.append(dashboardEl("span", "money-row-label", "Внёс"), " ", dashboardEl("span", "", String(item.added_by || "—")));
+    main.appendChild(by);
+    const side = dashboardEl("div", "money-row-side");
+    side.appendChild(dashboardEl("b", "money-expense-amount", "−" + moneyText(item.amount)));
+    const del = dashboardEl("button", "money-row-del", "Удалить");
+    del.type = "button"; del.title = "Удалить расход";
+    del.onclick = () => openExpenseCancelDialog(item, onChange);
+    side.appendChild(del);
+    node.append(main, side);
+    return node;
+  };
+  const draw = () => {
+    body.textContent = "";
+    items.slice(0, open ? items.length : 10).forEach((item) => body.appendChild(row(item)));
+    if (!open && items.length > 10) {
+      const more = dashboardEl("button", "button secondary money-more", "Показать все");
+      more.type = "button";
+      more.onclick = () => { open = true; draw(); };
+      body.appendChild(more);
+    }
+  };
+  list.appendChild(body);
+  draw();
+  return list;
+}
+// «+ Расход»: статья, сумма, кому / где / за что, дата, способ, заметка. Сегодня — время сейчас, прошлый день — полдень
+// по Ташкенту (как у платежей). Открыт прошлый месяц — дата по умолчанию последний день этого месяца.
+function openExpenseDialog(month, report, onSaved) {
+  document.getElementById("moneyExpenseDialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "moneyExpenseDialog"; dialog.className = "callback-dialog money-dialog money-expense-dialog";
+  dialog.addEventListener("cancel", () => dialog.remove());
+  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>Новый расход</h2><p class="subtle">Зарплата, реклама или другой расход</p></div>'
+    + '<div class="money-expense-cats" role="group" aria-label="Статья расхода">'
+    + '<button type="button" class="money-filter" data-cat="salary">Зарплата</button>'
+    + '<button type="button" class="money-filter" data-cat="ads">Реклама</button>'
+    + '<button type="button" class="money-filter" data-cat="other">Прочее</button></div>'
+    + '<label class="callback-calendar"><span>Сумма (so‘m)</span><input type="text" inputmode="numeric" id="moneyExpenseAmount" autocomplete="off"></label>'
+    + '<label class="callback-calendar"><span id="moneyExpenseWhoLabel"></span><input type="text" id="moneyExpenseWho" maxlength="120" autocomplete="off" list="moneyExpenseWhoList"></label>'
+    + '<datalist id="moneyExpenseWhoList"></datalist>'
+    + '<div class="money-expense-pair"><label class="callback-calendar"><span>Дата</span><input type="date" id="moneyExpenseDate"></label>'
+    + '<label class="callback-calendar"><span>Способ</span><select id="moneyExpenseMethod"><option value="">Не указан</option><option value="cash">Наличные</option><option value="card">Карта</option><option value="transfer">Перевод</option></select></label></div>'
+    + '<label class="callback-calendar"><span>Заметка (необязательно)</span><input type="text" id="moneyExpenseNote" maxlength="500" autocomplete="off"></label>'
+    + '<p class="call-info" id="moneyExpenseHint"></p>'
+    + '<div class="callback-message hidden" id="moneyExpenseMessage" role="status"></div>'
+    + '<div class="callback-actions"><button type="button" class="button primary" id="moneyExpenseSave">Сохранить</button><button type="button" class="button secondary" id="moneyExpenseClose">Отмена</button></div></form>';
+  document.body.appendChild(dialog);
+  const q = (selector) => dialog.querySelector(selector);
+  const amountInput = q("#moneyExpenseAmount"), whoInput = q("#moneyExpenseWho"), dateInput = q("#moneyExpenseDate");
+  const say = (text) => { q("#moneyExpenseMessage").textContent = text; q("#moneyExpenseMessage").classList.toggle("hidden", !text); };
+  const recipients = report.expense_recipients || {};
+  let category = "salary";
+  const pick = (next) => {
+    category = next;
+    dialog.querySelectorAll("[data-cat]").forEach((button) => { const on = button.dataset.cat === next; button.classList.toggle("is-active", on); button.setAttribute("aria-pressed", String(on)); });
+    q("#moneyExpenseWhoLabel").textContent = moneyExpenseWho[next][0];
+    whoInput.placeholder = moneyTr(moneyExpenseWho[next][1]);
+    q("#moneyExpenseHint").textContent = moneyExpenseHints[next];
+    const options = q("#moneyExpenseWhoList");
+    options.textContent = "";
+    (Array.isArray(recipients[next]) ? recipients[next] : []).forEach((name) => { const option = document.createElement("option"); option.value = String(name); options.appendChild(option); });
+    say("");
+  };
+  dialog.querySelectorAll("[data-cat]").forEach((button) => { button.onclick = () => pick(button.dataset.cat); });
+  pick("salary");
+  const today = tashkentDateKey(new Date());
+  const [year, monthNo] = month.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, monthNo, 0)).toISOString().slice(0, 10);
+  dateInput.max = today;
+  dateInput.value = lastDay < today ? lastDay : today;
+  amountInput.addEventListener("blur", () => formatMoneyInput(amountInput));
+  const finish = () => { dialog.close(); dialog.remove(); };
+  q("#moneyExpenseClose").onclick = finish;
+  q("#moneyExpenseSave").onclick = async () => {
+    formatMoneyInput(amountInput);
+    const amount = moneyInputValue(amountInput);
+    if (!amount) { say("Укажите сумму."); return; }
+    const who = whoInput.value.trim();
+    if (category === "salary" && !who) { say("Напишите, кому выплата."); return; }
+    if (category === "other" && !who) { say("Напишите, за что расход."); return; }
+    const day = dateInput.value || today;
+    const now = tashkentDateKey(new Date());
+    if (day > now) { say("Дата не может быть в будущем."); return; }
+    const spentAt = day === now ? new Date().toISOString() : new Date(day + "T12:00:00+05:00").toISOString();
+    const button = q("#moneyExpenseSave");
+    button.disabled = true;
+    const result = await db.rpc("crm_expense_add", {
+      p_category: category, p_amount: amount, p_spent_at: spentAt,
+      p_recipient: who || null, p_method: q("#moneyExpenseMethod").value || null, p_note: q("#moneyExpenseNote").value.trim() || null,
+    });
+    button.disabled = false;
+    const error = result.error ? "failed" : result.data?.ok ? "" : result.data?.error || "failed";
+    if (error) {
+      say(error === "forbidden" ? "Нет прав на этот раздел."
+        : error === "amount" ? "Укажите сумму."
+        : error === "recipient" ? (category === "salary" ? "Напишите, кому выплата." : "Напишите, за что расход.")
+        : error === "date" ? "Проверьте дату: не в будущем и не раньше чем год назад."
+        : "Не удалось сохранить. Попробуйте ещё раз.");
+      return;
+    }
+    finish(); toast("Расход записан"); onSaved(day.slice(0, 8) + "01");
+  };
+  dialog.showModal();
+  amountInput.focus();
+}
+function openExpenseCancelDialog(item, onDone) {
+  document.getElementById("moneyExpenseCancelDialog")?.remove();
+  const dialog = document.createElement("dialog");
+  dialog.id = "moneyExpenseCancelDialog"; dialog.className = "callback-dialog money-dialog";
+  dialog.addEventListener("cancel", () => dialog.remove());
+  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>Удалить расход?</h2><p class="subtle money-cancel-what"></p></div>'
+    + '<p class="call-info">Расход пропадёт из отчёта и из чистой прибыли. В базе он останется как отменённый.</p>'
+    + '<label class="callback-calendar"><span>Причина (необязательно)</span><textarea class="script-input script-textarea" id="moneyExpenseCancelReason" rows="2" maxlength="300"></textarea></label>'
+    + '<div class="callback-message hidden" id="moneyExpenseCancelMessage" role="status"></div>'
+    + '<div class="callback-actions"><button type="button" class="button danger" id="moneyExpenseCancelYes">Удалить</button><button type="button" class="button secondary" id="moneyExpenseCancelNo">Не удалять</button></div></form>';
+  document.body.appendChild(dialog);
+  const q = (selector) => dialog.querySelector(selector);
+  q(".money-cancel-what").append(dashboardEl("b", "", String(item.recipient || "").trim() || moneyExpenseLabels[item.category] || "—"),
+    " · " + moneyText(item.amount) + " · " + moneyDayText(item.at) + " · ", dashboardEl("span", "", moneyExpenseLabels[item.category] || item.category));
+  const say = (text) => { q("#moneyExpenseCancelMessage").textContent = text; q("#moneyExpenseCancelMessage").classList.toggle("hidden", !text); };
+  const finish = () => { dialog.close(); dialog.remove(); };
+  q("#moneyExpenseCancelNo").onclick = finish;
+  q("#moneyExpenseCancelYes").onclick = async () => {
+    const buttons = dialog.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    const result = await db.rpc("crm_expense_cancel", { p_id: item.id, p_reason: q("#moneyExpenseCancelReason").value.trim() || null });
+    buttons.forEach((button) => { button.disabled = false; });
+    const error = result.error ? "failed" : result.data?.ok ? "" : result.data?.error || "failed";
+    if (error) {
+      say(error === "forbidden" ? "Нет прав на этот раздел."
+        : error === "not_found" ? "Расход не найден — возможно, его уже удалили. Обновите страницу."
+        : "Не удалось удалить. Попробуйте ещё раз.");
+      return;
+    }
+    finish(); toast("Расход удалён"); onDone();
+  };
+  dialog.showModal();
+}
 // Сверка: квитанция с тем же телефоном, что у платежа в CRM, — возможно, это одни и те же деньги.
 function moneyReconcile(suspects, onChange) {
   const box = dashboardEl("section", "money-reconcile");
@@ -2458,19 +2648,18 @@ function openMoneyMonthDialog(month, report, onSaved) {
   const dialog = document.createElement("dialog");
   dialog.id = "moneyMonthDialog"; dialog.className = "callback-dialog money-dialog";
   dialog.addEventListener("cancel", () => dialog.remove());
-  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>План и реклама</h2><p class="subtle" id="moneyDialogMonth"></p></div>'
+  // Реклама с 2026-12-14 — расход в «Chiqim» («+ Расход»), поэтому здесь только план выручки.
+  dialog.innerHTML = '<form method="dialog" class="callback-form"><div><h2>План на месяц</h2><p class="subtle" id="moneyDialogMonth"></p></div>'
     + '<label class="callback-calendar"><span>План выручки на месяц (so‘m)</span><input type="text" inputmode="numeric" id="moneyPlanInput" autocomplete="off"></label>'
-    + '<label class="callback-calendar"><span>Расходы на рекламу за месяц (so‘m)</span><input type="text" inputmode="numeric" id="moneyAdsInput" autocomplete="off"></label>'
-    + '<p class="call-info">Пустое поле — не задано. 10% операторам и 20% учителям CRM считает сама.</p>'
+    + '<p class="call-info">Пустое поле — план не задан. Расходы записывайте кнопкой «+ Расход».</p>'
     + '<div class="callback-message hidden" id="moneyMonthMessage" role="status"></div>'
     + '<div class="callback-actions"><button type="button" class="button primary" id="moneyMonthSave">Сохранить</button><button type="button" class="button secondary" id="moneyMonthClose">Закрыть</button></div></form>';
   document.body.appendChild(dialog);
   const q = (selector) => dialog.querySelector(selector);
   q("#moneyDialogMonth").textContent = moneyMonthLabel(month);
-  const planInput = q("#moneyPlanInput"), adsInput = q("#moneyAdsInput");
+  const planInput = q("#moneyPlanInput");
   if (report.plan != null) { planInput.value = String(report.plan); formatMoneyInput(planInput); }
-  if (report.expenses?.ads != null) { adsInput.value = String(report.expenses.ads); formatMoneyInput(adsInput); }
-  [planInput, adsInput].forEach((input) => input.addEventListener("blur", () => formatMoneyInput(input)));
+  planInput.addEventListener("blur", () => formatMoneyInput(planInput));
   const say = (text) => { q("#moneyMonthMessage").textContent = text; q("#moneyMonthMessage").classList.toggle("hidden", !text); };
   const finish = () => { dialog.close(); dialog.remove(); };
   q("#moneyMonthClose").onclick = finish;
@@ -2478,7 +2667,7 @@ function openMoneyMonthDialog(month, report, onSaved) {
     const valueOf = (input) => (input.value.trim() ? moneyInputValue(input) : null);
     const button = q("#moneyMonthSave");
     button.disabled = true;
-    const result = await db.rpc("crm_money_set_month", { p_month: month, p_plan: valueOf(planInput), p_ads: valueOf(adsInput) });
+    const result = await db.rpc("crm_money_set_month", { p_month: month, p_plan: valueOf(planInput), p_ads: null });
     button.disabled = false;
     if (result.error || !result.data?.ok) { say(result.data?.error === "forbidden" ? "Нет прав на этот раздел." : "Не удалось сохранить. Попробуйте ещё раз."); return; }
     finish(); toast("Сохранено"); onSaved();
