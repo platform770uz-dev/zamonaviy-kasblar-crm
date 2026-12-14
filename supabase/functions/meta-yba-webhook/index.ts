@@ -4,9 +4,10 @@
 //  1) формы академии берутся из секрета META_YBA_FORM_IDS и таблицы meta_lead_forms (route = 'academy');
 //     вакансии (route = 'hr') сохраняются во вкладку «Вакансии Facebook» (уведомление только владельцу); в CRM их
 //     показывает раздел «Вакансии»: папка на каждую вакансию по названию формы (hrFolderTitle в app.js);
+//     заказы бизнесов на ролики (route = 'b2b') — во вкладку «B2B заказы», отдельно от учеников и без операторов;
 //     route = 'ignore' пропускается;
 //     незнакомая форма страницы регистрируется автоматически по вопросам анкеты первого лида: есть вопросы о работе
-//     (ish, ishlay olasizmi, vakansiya, работа…) → 'hr', иначе → 'academy'; имя формы берётся из Meta (как в Ads Manager)
+//     (ish, ishlay olasizmi, vakansiya, работа…) → 'hr', вопросы про бизнес → 'b2b', иначе → 'academy'; имя формы берётся из Meta (как в Ads Manager)
 //     с пометкой «(авто)» — форма ещё не проверена; в Telegram пометка о новой форме,
 //     а у лидов ещё не проверенных форм академии сохраняются ответы анкеты, чтобы при ошибке перенести их без потерь;
 //  2) повторная доставка того же лида ничего не меняет; тот же телефон в списке не дублируется, а увеличивает
@@ -26,14 +27,16 @@ const LEADS_TAB_ID = "20b419be-7a75-4051-9993-6c755c4a5d68"; // вкладка C
 const CRM_SITE = "https://platform770uz-dev.github.io/zamonaviy-kasblar-crm/";
 
 const CANDIDATES_TAB_ID = "5631f830-18bd-41dd-9fac-dc7c21baff7b"; // вкладка CRM «Вакансии Facebook» (только owner и manager)
+const B2B_TAB_ID = "b2b50000-2c41-4d7a-9a5e-3f0c8d1e7a21"; // вкладка CRM «B2B заказы» (только owner и manager)
 
-type FormRoutes = { academy: Set<string>; hr: Set<string>; known: Set<string>; names: Map<string, string>; newForms: Set<string> };
+type FormRoutes = { academy: Set<string>; hr: Set<string>; b2b: Set<string>; known: Set<string>; names: Map<string, string>; newForms: Set<string> };
 
 // Формы академии: секрет META_YBA_FORM_IDS плюс таблица meta_lead_forms (route = 'academy'),
 // чтобы новую форму можно было подключить записью в таблицу, без правки секрета.
 async function loadFormRoutes(): Promise<FormRoutes> {
   const academy = new Set(ENV_FORM_IDS);
   const hr = new Set<string>();
+  const b2b = new Set<string>();
   const known = new Set(ENV_FORM_IDS);
   const names = new Map<string, string>();
   try {
@@ -47,12 +50,13 @@ async function loadFormRoutes(): Promise<FormRoutes> {
         if (row.name) names.set(String(row.form_id), String(row.name));
         if (row.route === "academy") academy.add(String(row.form_id));
         if (row.route === "hr") hr.add(String(row.form_id));
+        if (row.route === "b2b") b2b.add(String(row.form_id));
       }
     }
   } catch {
     // при недоступности таблицы остаются формы из секрета
   }
-  return { academy, hr, known, names, newForms: new Set<string>() };
+  return { academy, hr, b2b, known, names, newForms: new Set<string>() };
 }
 
 // Название формы, как в Ads Manager: по нему CRM сразу заводит папку новой кампании в разделе «Вакансии».
@@ -83,10 +87,10 @@ async function fetchFormName(formId: string): Promise<string> {
 // Незнакомая форма страницы: регистрируем её сами, чтобы лид не потерялся. Маршрут выбирают вопросы анкеты первого
 // лида (looksLikeVacancy): вакансия → 'hr', иначе → 'academy'. Имя «… (авто)» значит, что форму ещё никто не проверял;
 // в Telegram будет пометка. Если решение неверное, route в meta_lead_forms меняется одной командой.
-async function registerNewForm(routes: FormRoutes, formId: string, route: "academy" | "hr") {
+async function registerNewForm(routes: FormRoutes, formId: string, route: "academy" | "hr" | "b2b") {
   const metaName = await fetchFormName(formId);
-  const name = metaName ? `${metaName} (авто)` : route === "hr" ? `Новая вакансия ${formId} (авто)` : `Новая форма ${formId} (авто)`;
-  (route === "hr" ? routes.hr : routes.academy).add(formId);
+  const name = metaName ? `${metaName} (авто)` : route === "hr" ? `Новая вакансия ${formId} (авто)` : route === "b2b" ? `Новая B2B-форма ${formId} (авто)` : `Новая форма ${formId} (авто)`;
+  routes[route].add(formId);
   routes.known.add(formId);
   routes.names.set(formId, name);
   routes.newForms.add(formId);
@@ -240,6 +244,15 @@ function looksLikeVacancy(fieldData: unknown): boolean {
   return fieldData.some((raw) => {
     const label = raw && typeof raw === "object" ? norm(String((raw as Record<string, unknown>).name ?? "")) : "";
     return label !== "" && !STANDARD_FIELDS.has(label) && JOB_WORD.test(label);
+  });
+}
+
+// Заказ от бизнеса: в вопросах анкеты есть «biznes…» / «бизнес…».
+function looksLikeB2b(fieldData: unknown): boolean {
+  if (!Array.isArray(fieldData)) return false;
+  return fieldData.some((raw) => {
+    const label = raw && typeof raw === "object" ? norm(String((raw as Record<string, unknown>).name ?? "")) : "";
+    return label !== "" && !STANDARD_FIELDS.has(label) && /(?<![\p{L}\p{N}])(biznes|бизнес)/u.test(label);
   });
 }
 
@@ -402,6 +415,78 @@ async function saveCandidate(lead: Record<string, unknown>, routes: FormRoutes) 
   ];
   if (routes.newForms.has(formId)) lines.push("⚠️ Новая кампания: в CRM для неё появилась своя папка в разделе «Вакансии». Если это не вакансия, скажите.");
   lines.push("", `<a href="${CRM_SITE}">Открыть CRM</a> → «Вакансии»`);
+  await notifyOwners(supabase, leadId, lines.join("\n"), ["owner"]);
+  return { saved: true, notified: true };
+}
+
+// Заказ от бизнеса (формы route = 'b2b'): своя вкладка CRM «B2B заказы». Это не ученики: в рабочий список лидов
+// и в очередь операторов колл-центра такие заявки не попадают; уведомление только владельцу.
+async function saveB2bOrder(lead: Record<string, unknown>, routes: FormRoutes) {
+  const leadId = String(lead.id ?? "");
+  const formId = String(lead.form_id ?? "");
+  if (!/^\d{1,128}$/.test(leadId) || !routes.b2b.has(formId)) return { ignored: true };
+  const fields = fieldValues(lead.field_data);
+  const contact = contactOf(fields, ["full_name", "name", "ism"]);
+  const phone = contact.phone;
+  const isTestLead = /<test lead/i.test(`${contact.name} ${phone}`);
+  if (!phone || (!isTestLead && !/\d/.test(phone))) {
+    await trace("lead_fields", `missing b2b ${formId}: ${fieldShape(lead.field_data)}`);
+    throw new Error("Required lead fields are missing");
+  }
+  if (contact.how !== "exact") await trace("lead_fields", `fuzzy b2b ${formId}: ${fieldShape(lead.field_data)}`);
+  const clientName = isTestLead ? "TEST Facebook B2B" : contact.name || "Без имени";
+  const clientPhone = isTestLead ? "+998000000000" : phone;
+  const answers = Object.fromEntries(
+    [...fields].filter(([label]) => !STANDARD_FIELDS.has(label)).map(([label, value]) => [label, value.replaceAll("_", " ")]),
+  );
+  const answer = (needle: string) => Object.entries(answers).find(([label]) => label.includes(needle))?.[1] ?? "";
+  const inFergana = answer("fargonada");
+  const discount = answer("chegirma");
+  const formName = routes.names.get(formId) ?? `форма ${formId}`;
+  const createdRaw = String(lead.created_time ?? "");
+  const createdMs = Number.isNaN(Date.parse(createdRaw)) ? Date.now() : Date.parse(createdRaw);
+
+  const url = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !serviceKey) throw new Error("Database configuration unavailable");
+  const supabase = createClient(url, serviceKey, { auth: { persistSession: false } });
+  const { data: tabRow, error: tabError } = await supabase.from("custom_tabs").select("created_by").eq("id", B2B_TAB_ID).maybeSingle();
+  if (tabError || !tabRow?.created_by) {
+    console.error("B2B tab owner lookup failed", tabError?.code ?? "no owner");
+    throw new Error("CRM save failed");
+  }
+  const values = {
+    "Имя": clientName.slice(0, 160),
+    "Телефон": clientPhone.slice(0, 40),
+    "Бизнес в Фергане": inFergana.slice(0, 200),
+    "Скидка 50 000": discount.slice(0, 200),
+    "Дата заявки": new Date(createdMs + 5 * 3600_000).toISOString().slice(0, 10), // по Ташкенту
+    "Holat": "Yangi",
+    "Источник": "Facebook",
+    "Форма Facebook": formName.slice(0, 160),
+    "Ответы формы": JSON.stringify(answers).slice(0, 4000),
+    created_time: new Date(createdMs).toISOString(),
+    form_id: formId,
+  };
+  // Повторная доставка того же лида ничего не меняет (и не затирает пометки в «Holat»).
+  const { error: insertError } = await supabase.from("custom_records").upsert(
+    { tab_id: B2B_TAB_ID, external_id: leadId, values, created_by: tabRow.created_by },
+    { onConflict: "tab_id,external_id", ignoreDuplicates: true },
+  );
+  if (insertError) {
+    console.error("B2B order save failed", insertError.code);
+    throw new Error("CRM save failed");
+  }
+  const lines = [
+    `${isTestLead ? "🧪 TEST · " : ""}🏢 <b>Новый B2B-заказ (Facebook)</b>`,
+    `👤 ${esc(clientName.slice(0, 160))}`,
+    `📞 ${esc(clientPhone.slice(0, 40))}`,
+  ];
+  if (inFergana) lines.push(`📍 Бизнес в Фергане: ${esc(inFergana.slice(0, 120))}`);
+  if (discount) lines.push(`🎬 Скидка 50 000: ${esc(discount.slice(0, 120))}`);
+  lines.push(`📋 ${esc(formName)}`);
+  if (routes.newForms.has(formId)) lines.push("⚠️ Новая форма: в анкете спрашивают про бизнес, поэтому она записана как B2B. Если это ученики, скажите.");
+  lines.push("", `<a href="${CRM_SITE}">Открыть CRM</a> → «B2B заказы»`);
   await notifyOwners(supabase, leadId, lines.join("\n"), ["owner"]);
   return { saved: true, notified: true };
 }
@@ -587,10 +672,12 @@ Deno.serve(async (req: Request) => {
           // Незнакомая форма: сначала читаем лид и по вопросам анкеты решаем, вакансия это или академия.
           if (!/^\d{1,128}$/.test(leadId)) throw new Error("Invalid lead event");
           lead = await getLead(leadId);
-          await registerNewForm(routes, eventFormId, looksLikeVacancy(lead.field_data) ? "hr" : "academy");
+          const route = looksLikeVacancy(lead.field_data) ? "hr" : looksLikeB2b(lead.field_data) ? "b2b" : "academy";
+          await registerNewForm(routes, eventFormId, route);
         }
         const isHrForm = routes.hr.has(eventFormId);
-        if (!isHrForm && !routes.academy.has(eventFormId)) {
+        const isB2bForm = routes.b2b.has(eventFormId);
+        if (!isHrForm && !isB2bForm && !routes.academy.has(eventFormId)) {
           // Форма с route = 'ignore': ничего не сохраняем.
           ignored++;
           continue;
@@ -598,6 +685,7 @@ Deno.serve(async (req: Request) => {
         if (!/^\d{1,128}$/.test(leadId)) throw new Error("Invalid lead event");
         lead ??= await getLead(leadId);
         if (isHrForm) await saveCandidate(lead, routes);
+        else if (isB2bForm) await saveB2bOrder(lead, routes);
         else await saveAndNotify(lead, routes);
         accepted++;
       }

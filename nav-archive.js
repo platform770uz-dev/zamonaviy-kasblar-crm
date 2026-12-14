@@ -28,7 +28,7 @@ const mainSeq = () => [...nav.children].filter((el) => el === archive || (el.cla
 const archiveItems = () => [...list.querySelectorAll(":scope > .nav-item")].filter((el) => keyOf(el));
 function wantsArchive(el, map) {
   const saved = map[keyOf(el)];
-  return typeof saved === "boolean" ? saved : !(el.dataset.excel === "1" || el.dataset.view === "hr");
+  return typeof saved === "boolean" ? saved : !(el.dataset.excel === "1" || el.dataset.pin === "1" || el.dataset.view === "hr");
 }
 const isLabel = (node) => node.tagName === "SPAN" && !node.classList.contains("nav-icon") && !node.classList.contains("nav-count") && !node.classList.contains("nav-custom-label");
 

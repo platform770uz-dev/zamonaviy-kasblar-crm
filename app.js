@@ -263,6 +263,7 @@ function showCRM() {
 // поэтому копии одной формы и одна вакансия из обоих источников попадают в одну папку, а новая кампания сама
 // получает свою папку. Внутри папки кандидаты лежат на полках по этапам найма.
 const vacancyTabId = "5631f830-18bd-41dd-9fac-dc7c21baff7b";
+const b2bOrdersTabId = "b2b50000-2c41-4d7a-9a5e-3f0c8d1e7a21";
 const vacancyTabName = "Вакансии Facebook";
 const isVacancyTab = (tab) => tab?.id === vacancyTabId || tab?.name === vacancyTabName;
 // Формы старого пути (Make, сайт) по ID. Подписи совпадают с названиями папок Facebook, чтобы заявки сошлись.
@@ -1374,6 +1375,7 @@ function isFargonaTezkorTab(tab) { return /^fargona\s+tezkor$/i.test(String(tab?
     nav.innerHTML = '<span class="nav-icon">' + escapeHtml(tab.name === excelLeadsTabName ? "☎" : tab.icon || "▤") + '</span><span>' + escapeHtml(tabDisplayName(tab)) + '</span>';
     // Куда попадёт пункт (меню или «Архив»), решает nav-archive.js; Excel-лиды по умолчанию остаются в меню.
     if (tab.name === excelLeadsTabName) nav.dataset.excel = "1";
+    if (tab.id === b2bOrdersTabId) nav.dataset.pin = "1"; // «B2B заказы» по умолчанию в меню, не в «Архиве»
     sidebarNav.insertBefore(nav, $("newCustomTab"));
     nav.onclick = () => showCustomTab(tab);
     if (tab.name === excelLeadsTabName) {
