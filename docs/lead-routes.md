@@ -8,7 +8,7 @@
 | Meta, форма `1116743630843921` | Make → `meta-admin-lead-ingest` | `meta_admin_leads` + Telegram («yangi_haydovchi») | Вакансия (координатор) |
 | Meta, форма `1471428244799477` | Make → `meta-admin-lead-ingest` | `meta_admin_leads` | Вакансия (администратор) |
 | Meta, формы вакансий страницы `1239005935955148` (`meta_lead_forms`, route = 'hr'), в том числе `1978722713097224` («Sotuv agenti \| Farg'ona \| Ishga ariza \| Nov 2026 \| hajm», с 26.11.2026) | Прямой вебхук `meta-yba-webhook` | Вкладка «Вакансии Facebook» (`custom_records`, tab `5631f830-18bd-41dd-9fac-dc7c21baff7b`) + Telegram владельцу; в CRM — раздел «Вакансии» | Вакансии |
-| Meta, заказы бизнесов на ролики (`meta_lead_forms`, route = 'b2b'; с 14.12.2026) | Прямой вебхук `meta-yba-webhook` (v41) | Вкладка «B2B заказы» (`custom_records`, tab `b2b50000-2c41-4d7a-9a5e-3f0c8d1e7a21`, только owner и manager) + Telegram только владельцу; операторам не уходит | Ролики для бизнеса, не ученики |
+| Meta, заказы бизнесов на ролики (`meta_lead_forms`, route = 'b2b'; с 14.12.2026) | Прямой вебхук `meta-yba-webhook` (v41) | Вкладка «B2B заказы» (`custom_records`, tab `b2b50000-2c41-4d7a-9a5e-3f0c8d1e7a21`, только owner и manager) + Telegram только владельцу; с 15.12.2026 — и в панели оператора, раздел «🏢 B2B» (оператор берёт сам, без рассылки) | Ролики для бизнеса, не ученики |
 | Сайт вакансии | `vacancy-assessment` | `meta_admin_leads`, форма `zamonaviy-kasb-vakansiya` | Вакансия |
 | Загрузка Excel | CRM, вкладка «Загрузка лидов через Excel» | `custom_records` | Академия |
 | Mini App семейной платформы | Синхронизация | Вкладка «Детский блогинг» | Участники платформы, не лиды |

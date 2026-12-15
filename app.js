@@ -3812,7 +3812,8 @@ $("customRecordForm").onsubmit = async (event) => {
   const tab = state.selectedCustomTab;
   const callResultChanged = Boolean(record && tab?.name === excelLeadsTabName && formValues["Результат последнего звонка"] && formValues["Результат последнего звонка"] !== String(record.values?.["Результат последнего звонка"] || "").trim());
   const aiBefore = String(record?.values?.["ИИ-комментарий"] || "");
-  const values = tab?.name === excelLeadsTabName ? { ...(record?.values || {}), ...formValues, "Последний изменивший": excelLeadEditedBy() } : formValues;
+  // У «B2B заказов» в записи есть поля вне формы (ответы анкеты, кто из операторов взял, журнал звонков) — правка их не стирает.
+  const values = tab?.name === excelLeadsTabName ? { ...(record?.values || {}), ...formValues, "Последний изменивший": excelLeadEditedBy() } : tab?.id === b2bOrdersTabId ? { ...(record?.values || {}), ...formValues } : formValues;
   const updatedAt = new Date().toISOString();
   const result = record
     ? await db.from("custom_records").update({ values, updated_at: updatedAt }).eq("id", record.id).select("id").maybeSingle()

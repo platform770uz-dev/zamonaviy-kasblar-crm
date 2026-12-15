@@ -18,6 +18,12 @@
 // yet, or left again after the last call — freshOf, the same rule as freshLeadInfo in the CRM's app.js. state returns
 // the free ones (names and sources only, as the queue does) and marks the operator's own leads with `fresh`.
 //
+// «B2B» (owner, 2026-12-15: the B2B leads of the 50 000 ad — a separate column in the operator's panel): businesses that
+// ordered a video, CRM tab «B2B заказы». Not pupils, so none of the lead rules above apply to them: no queue, no 24
+// hours, no archive, no AI. The operator takes a free one («Olish», the phone opens then), calls and writes the result;
+// everything is kept in the record itself, so the owner sees it in the CRM: «Holat», «Оператор», «Результат звонка».
+// The holder is values.operator_id while «Оператор» is filled: the owner frees a lead by clearing «Оператор» in the CRM.
+//
 // Doors: /api/<action> — the Mini App; header x-telegram-init-data signed with EDUTEACH_BOT_TOKEN; only an operator the
 // owner accepted (skript_operatorlar.holat = 'faol') or an owner. ?tick=1 — the cron, x-crm-secret = crm_maxfiy.tg_ichki.
 // Tests: x-crm-secret + x-selftest-as: <telegram id> acts as an operator with that id; x-selftest-dry: 1 changes
@@ -44,6 +50,7 @@ const COMMISSION_PCT = 10; // the operator's share of a deal (the same number as
 const SIK_BOT = "SuperIntellektBot"; // the parents' bot: an operator's personal link leads there
 const NEWS_FROM = 9, NEWS_TO = 21; // a new deal is told to the operator between these hours, any day
 const FRESH_MAX = 100; // «Yangi lidlar»: the free fresh leads sent in one answer, the newest first
+const B2B_TAB = "b2b50000-2c41-4d7a-9a5e-3f0c8d1e7a21"; // the CRM tab «B2B заказы» (meta-yba-webhook, route 'b2b')
 
 // The first REST calls of a freshly started instance are sometimes refused with 401 (PGRST303). A refused call
 // never ran, so one retry is safe for reads and writes alike.
@@ -495,6 +502,10 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     lead: () => apiLead(me, body),
     call: () => apiCall(me, body),
     deals: () => apiDeals(me),
+    // «B2B»: businesses from the 50 000 ad
+    b2b_take: () => apiB2bTake(me, body),
+    b2b_lead: () => apiB2bLead(me, body),
+    b2b_call: () => apiB2bCall(me, body),
     // the owner: every operator's earnings, payouts, a deal added by hand
     operators: async () => { owner(); return await apiOperators(); },
     operator: async () => { owner(); return await apiOperator(body); },
@@ -510,10 +521,11 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
 
 async function apiState(me: Who) {
   const nowMs = Date.now();
-  const [leads, students, claims, live, callsToday, money] = await Promise.all([
+  const [leads, students, claims, live, callsToday, money, b2b] = await Promise.all([
     loadLeads(), studentIds(), openClaims(), profileLive(),
     db.from("operator_calls").select("id", { count: "exact", head: true }).eq("operator_id", me.id).gte("at", iso(dayStart(nowMs))).then((r: Row) => r.count ?? 0),
     me.role === "operator" ? moneyOf(me.id, nowMs) : Promise.resolve({ ...NO_MONEY }),
+    b2bState(me, nowMs),
   ]);
   const taken = new Set(claims.map((c) => String(c.record_id)));
   const mineClaims = claims.filter((c) => Number(c.operator_id) === me.id);
@@ -536,7 +548,7 @@ async function apiState(me: Who) {
     fresh_free: sortFresh(freshFree).slice(0, FRESH_MAX), fresh_free_total: freshFree.length,
     limit: TAKE_LIMIT, uncalled: mineClaims.filter((c) => !(Number(c.calls) > 0)).length,
     calls_today: callsToday, work: { from: WORK_FROM, to: WORK_TO }, now: iso(nowMs),
-    money, pct: COMMISSION_PCT, link: linkOf(me),
+    money, pct: COMMISSION_PCT, link: linkOf(me), b2b,
   };
 }
 
@@ -770,6 +782,188 @@ async function apiCall(me: Who, body: Row) {
   if (failed) throw new Error(`call ${failed.code}`);
   if (!data?.ok) throw new HttpError(data?.error === "gone" ? 404 : 409, String(data?.error ?? "changed"));
   return { archived: false, status: outcome.status ?? null, next: next || null, lead: await leadCard(me, id) };
+}
+
+// ---------- «B2B»: businesses from the 50 000 ad ----------
+// The result of a call to a business. Its label becomes «Holat» of the record; agreed / refused / wrong_number end the
+// work with the business (it stays in the operator's list, below the open ones).
+const B2B_RESULTS: Record<string, string> = {
+  agreed: "Kelishildi", meeting: "Uchrashuv belgilandi", callback: "Qayta aloqa", thinking: "O‘ylab ko‘radi",
+  no_answer: "Javob bermadi", refused: "Rad etdi", wrong_number: "Noto‘g‘ri raqam",
+};
+const B2B_DONE = new Set(["agreed", "refused", "wrong_number"]);
+const B2B_REASONS = ["Narx qimmat", "Hozir kerak emas", "Boshqa agentlik bor", "Farg‘onada emas", "Boshqa"];
+const TEACHNOVA_TOKEN = (Deno.env.get("TEACHNOVA_BOT_TOKEN") ?? "").trim(); // the owner's bot: he hears every B2B call result
+const b2bHolder = (v: Row): number | null => {
+  const id = Number(v.operator_id);
+  return text(v["Оператор"]) && Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+const b2bLast = (v: Row): Row | null => { const log = callLog(v); return log.length ? log[log.length - 1] : null; };
+async function loadB2b(): Promise<Lead[]> {
+  return (await pages((from, to) => db.from("custom_records").select("id,values,created_at,updated_at").eq("tab_id", B2B_TAB).order("created_at").order("id").range(from, to))) as Lead[];
+}
+// A business for the lists: no phone here, as in the leads queue.
+function b2bItem(rec: Lead, nowMs: number) {
+  const v = rec.values || {}, last = b2bLast(v);
+  const nextMs = Date.parse(String(v.next_call_at || ""));
+  const meetMs = Date.parse(String(v.meeting_at || ""));
+  const result = last ? text(last.result, 20) : "";
+  return {
+    id: rec.id, name: text(v["Имя"], 80) || "Ismsiz", holat: text(v["Holat"], 40) || "Yangi",
+    applied_at: text(v.created_time, 40) || rec.created_at, form: text(v["Форма Facebook"], 120),
+    business: text(v["Бизнес в Фергане"], 120), discount: text(v["Скидка 50 000"], 120),
+    calls: callLog(v).length, result, done: B2B_DONE.has(result),
+    next: Number.isFinite(nextMs) ? iso(nextMs) : null, due: Number.isFinite(nextMs) && nextMs <= nowMs,
+    meeting: Number.isFinite(meetMs) ? iso(meetMs) : null,
+    holder: text(v["Оператор"], 80) || null, taken_at: text(v.operator_at, 40) || null,
+  };
+}
+// The operator's own: not called yet and due callbacks first, then the waiting ones by time, the finished ones last.
+function b2bRank(x: Row): number { return x.done ? 3 : !x.calls || x.due ? 0 : x.next || x.meeting ? 1 : 2; }
+function b2bSort(items: Row[]) {
+  return items.sort((a, b) => b2bRank(a) - b2bRank(b) || (Date.parse(a.next || a.meeting || "") || 0) - (Date.parse(b.next || b.meeting || "") || 0) || Date.parse(b.applied_at) - Date.parse(a.applied_at));
+}
+async function b2bState(me: Who, nowMs: number) {
+  const rows = await loadB2b();
+  const mine: Row[] = [], free: Row[] = [], others: Row[] = [];
+  for (const rec of rows) {
+    const holder = b2bHolder(rec.values || {});
+    const item = b2bItem(rec, nowMs);
+    if (holder === me.id) mine.push(item);
+    else if (holder) others.push(item);
+    else if (!item.done) free.push(item); // a business the owner closed in the CRM by hand is nobody's work
+  }
+  free.sort((a, b) => Date.parse(b.applied_at) - Date.parse(a.applied_at));
+  return {
+    mine: b2bSort(mine), free, limit: TAKE_LIMIT, uncalled: mine.filter((x) => !x.calls).length,
+    // the owner sees who works with which business; an operator — only how many are taken
+    others: me.role === "owner" ? b2bSort(others) : [], others_total: others.length,
+  };
+}
+async function b2bRecord(id: string): Promise<Lead> {
+  if (!isUuid(id)) throw new HttpError(400, "lead");
+  const { data, error } = await db.from("custom_records").select("id,values,created_at,updated_at").eq("id", id).eq("tab_id", B2B_TAB).maybeSingle();
+  if (error) throw new Error(`b2b ${error.code}`);
+  if (!data) throw new HttpError(404, "gone");
+  return data as Lead;
+}
+// The record is written only if nobody changed it since it was read: two operators never take the same business.
+async function b2bWrite(rec: Lead, values: Row): Promise<void> {
+  const { data, error } = await db.from("custom_records").update({ values, updated_at: iso(Date.now()) }).eq("id", rec.id).eq("tab_id", B2B_TAB).eq("updated_at", rec.updated_at).select("id");
+  if (error) throw new Error(`b2b write ${error.code}`);
+  if (!data?.length) throw new HttpError(409, "changed");
+}
+function b2bCard(rec: Lead, nowMs: number) {
+  const v = rec.values || {};
+  let answers: Row | null = null;
+  try {
+    const parsed = typeof v["Ответы формы"] === "string" ? JSON.parse(v["Ответы формы"]) : v["Ответы формы"];
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) answers = Object.fromEntries(Object.entries(parsed).slice(0, 12).map(([k, a]) => [text(k, 160), text(String(a).replace(/_/g, " "), 200)]));
+  } catch { answers = null; }
+  const last = b2bLast(v);
+  const attempt = (last?.result === "no_answer" ? Math.max(1, Number(last.attempt) || 1) : 0) + 1;
+  return {
+    ...b2bItem(rec, nowMs), phone: text(v["Телефон"], 40), answers,
+    last_result: String(v["Результат звонка"] || "").trim().slice(0, 1500),
+    log: callLog(v).slice(-12).reverse().map((e) => ({
+      at: text(e?.at, 40), by: text(e?.by, 60), result: text(e?.result, 20), attempt: Number(e?.attempt) || 0,
+      next: text(e?.next, 40), meeting: text(e?.meeting, 40), reasons: Array.isArray(e?.reasons) ? e.reasons.map((x: unknown) => text(x, 40)).slice(0, 6) : [], note: text(e?.note, 600),
+    })),
+    attempt, suggest: { no_answer: iso(autoCallbackTime(attempt === 1 ? "soon" : "tomorrow", nowMs)), thinking: iso(autoCallbackTime("later", nowMs)) },
+    results: Object.keys(B2B_RESULTS), reasons: B2B_REASONS,
+  };
+}
+async function apiB2bTake(me: Who, body: Row) {
+  const nowMs = Date.now();
+  const rec = await b2bRecord(String(body.id ?? ""));
+  const v = rec.values || {}, holder = b2bHolder(v);
+  if (holder === me.id) return { taken: true, already: true, lead: b2bCard(rec, nowMs) };
+  if (holder) throw new HttpError(409, "taken");
+  const uncalled = (await loadB2b()).filter((r) => b2bHolder(r.values || {}) === me.id && !callLog(r.values || {}).length).length;
+  if (uncalled >= TAKE_LIMIT) throw new HttpError(409, "limit");
+  const values = { ...v, "Оператор": me.name, operator_id: me.id, operator_at: iso(nowMs) };
+  const out = dryOut();
+  if (out) { out.push({ method: "b2b_take", record: rec.id, operator: me.id }); return { taken: false }; }
+  await b2bWrite(rec, values).catch((e) => { throw e instanceof HttpError ? new HttpError(409, "taken") : e; });
+  return { taken: true, already: false, lead: b2bCard({ ...rec, values }, nowMs) };
+}
+async function apiB2bLead(me: Who, body: Row) {
+  const rec = await b2bRecord(String(body.id ?? ""));
+  if (b2bHolder(rec.values || {}) !== me.id) throw new HttpError(403, "not_yours");
+  return { lead: b2bCard(rec, Date.now()) };
+}
+// What the owner and the CRM read about a call to a business, in the same words as composeCallNote of the leads.
+function b2bNote(entry: Row): string {
+  const first = entry.result === "no_answer" ? `Javob bermadi${entry.attempt > 1 ? ` (${entry.attempt}-urinish)` : ""}.` : `${B2B_RESULTS[entry.result]}.`;
+  return [
+    first,
+    entry.meeting ? `Uchrashuv: ${fmtShort(entry.meeting)}.` : "",
+    entry.reasons?.length ? `E’tiroz: ${entry.reasons.join(", ")}.` : "",
+    entry.next ? `Keyingi qo‘ng‘iroq: ${fmtShort(entry.next)}.` : "",
+    entry.note ? `Izoh: ${entry.note}` : "",
+  ].filter(Boolean).join("\n");
+}
+// «Natijani yozish» for a business: the record gets the new «Holat», «Результат звонка» and the journal «Звонки».
+async function apiB2bCall(me: Who, body: Row) {
+  const nowMs = Date.now();
+  const rec = await b2bRecord(String(body.id ?? ""));
+  const v: Row = rec.values || {};
+  if (b2bHolder(v) !== me.id) throw new HttpError(403, "not_yours");
+  const kind = String(body.result ?? "");
+  if (!Object.prototype.hasOwnProperty.call(B2B_RESULTS, kind)) throw new HttpError(400, "result");
+  const stamp = (x: unknown) => { const ms = Date.parse(String(x ?? "")); return Number.isFinite(ms) ? iso(ms) : ""; };
+  const future = (t: string) => Date.parse(t) >= nowMs + 30000 && Date.parse(t) <= nowMs + 370 * DAY;
+  // callback — the time is a must; no answer and «thinking» — a time is offered, the operator may clear it
+  const next = ["callback", "thinking", "no_answer"].includes(kind) ? stamp(body.when) : "";
+  if (kind === "callback" && !next) throw new HttpError(400, "when");
+  if (next && !future(next)) throw new HttpError(400, "when_past");
+  const meeting = kind === "meeting" ? stamp(body.meeting) : "";
+  if (kind === "meeting" && !meeting) throw new HttpError(400, "meeting");
+  if (meeting && !future(meeting)) throw new HttpError(400, "meeting_past");
+  const reasons = kind === "refused" && Array.isArray(body.reasons) ? B2B_REASONS.filter((r) => body.reasons.includes(r)) : [];
+  if (kind === "refused" && !reasons.length) throw new HttpError(400, "reasons");
+  const note = String(body.note ?? "").trim().slice(0, 600);
+  const last = b2bLast(v);
+  const entry: Row = { at: iso(nowMs), by: me.name, result: kind };
+  if (kind === "no_answer") entry.attempt = (last?.result === "no_answer" ? Math.max(1, Number(last.attempt) || 1) : 0) + 1;
+  if (next) entry.next = next;
+  if (meeting) entry.meeting = meeting;
+  if (reasons.length) entry.reasons = reasons;
+  if (note) entry.note = note;
+  const values: Row = {
+    ...v, "Holat": B2B_RESULTS[kind], "Результат звонка": b2bNote(entry),
+    "Звонки": [...callLog(v), entry].slice(-CALL_LOG_LIMIT), "Последний изменивший": me.name,
+  };
+  if (next) values.next_call_at = next; else delete values.next_call_at;
+  if (meeting) values.meeting_at = meeting; else if (B2B_DONE.has(kind)) delete values.meeting_at;
+  const text_ = [
+    `🏢 <b>B2B qo‘ng‘iroq: ${esc(B2B_RESULTS[kind])}</b>`,
+    `👤 ${esc(text(v["Имя"], 80) || "Ismsiz")} · ${esc(text(v["Телефон"], 40))}`,
+    esc(b2bNote(entry).split("\n").slice(1).join("\n")),
+    `🎧 ${esc(me.name)}`,
+  ].filter(Boolean).join("\n");
+  const out = dryOut();
+  if (out) { out.push({ method: "b2b_call", record: rec.id, values, owner_message: text_ }); return { status: B2B_RESULTS[kind], next: next || null }; }
+  await b2bWrite(rec, values);
+  await tellOwners(text_);
+  return { status: B2B_RESULTS[kind], next: next || null, lead: b2bCard({ ...rec, values }, nowMs) };
+}
+// The owner hears every B2B call result in @teachnova_bot, as he hears the results of the leads.
+async function tellOwners(html: string) {
+  if (!TEACHNOVA_TOKEN) return;
+  const { data } = await db.from("tg_chatlar").select("chat_id").eq("rol", "owner").eq("tasdiqlangan", true).eq("bloklangan", false);
+  for (const o of data ?? []) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${TEACHNOVA_TOKEN}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({ chat_id: o.chat_id, text: html, parse_mode: "HTML", disable_web_page_preview: true }),
+      });
+      if (!r.ok) console.error("b2b owner message", r.status);
+      await r.body?.cancel();
+    } catch {
+      console.error("b2b owner message failed");
+    }
+  }
 }
 
 // ---------- tick (pg_cron, every 10 minutes) ----------
