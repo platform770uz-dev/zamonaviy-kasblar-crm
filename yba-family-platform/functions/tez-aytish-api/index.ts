@@ -12,7 +12,8 @@
 //               must be in one of the teacher's groups (the owner: any group) with the parents' consent ticked; the
 //               result is stored with the student, the group, the lesson date and its stars, and the voice is not kept.
 //               meta.home marks the homework said at home from the family bot @kidscast_bot: whoever is linked to the
-//               student there may send it, the tongue twister must belong to the module of that lesson's week, the
+//               student there may send it, the tongue twister must belong to the module of that lesson's week (or to its
+//               extra set, tez_aytish_extra_of), the
 //               group's next lesson must not have opened yet, and each tongue twister may be tried until it is passed, up to HOME_TRIES times (kind 'home';
 //               what counts as homework and the mass it gives are decided by tez-aytish-profile).
 //               A check from the parents' bot of Super Intellekt Kids (@SuperIntellektBot, Mini App data signed with
@@ -381,7 +382,12 @@ async function homeStudent(telegramId: number, studentId: string, lessonKey: str
   const { data: w } = await db.from('tez_aytish_group_weeks').select('module_id').eq('group_id', g.id).eq('week_start', weekStart).maybeSingle();
   if (!w) return { error: 'homework_closed' };
   const { data: m } = await db.from('tez_aytish_modules').select('twister_ids').eq('id', w.module_id).maybeSingle();
-  if (!((m?.twister_ids ?? []).map(Number).includes(twisterId))) return { error: 'not_in_homework' };
+  if (!((m?.twister_ids ?? []).map(Number).includes(twisterId))) {
+    // the extra set of the week (2026-12-22): a second module opens at home two days after the week's last lesson
+    const { data: extra, error } = await db.rpc('tez_aytish_extra_of', { p_group: g.id, p_lesson: lessonKey });
+    if (error) console.error('tez-aytish-api extra set', error.message);
+    if (!((Array.isArray(extra) ? extra : []).map(Number).includes(twisterId))) return { error: 'not_in_homework' };
+  }
   const { data: old } = await db.from('tez_aytish_attempts').select('id').eq('student_id', s.id).eq('lesson_key', lessonKey)
     .eq('twister_id', twisterId).eq('kind', 'home').eq('stt_status', 'Success').eq('passed', true).limit(1);
   if (old?.length) return { error: 'already_checked' };

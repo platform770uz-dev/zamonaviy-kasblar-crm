@@ -17,7 +17,9 @@
 //   group     { groupId } staff only: the mass and the title of every student of a group
 //   cron      pg_cron calls this through pg_net with the secret kept in tez_aytish_settings: { job: 'homework' } is
 //             the 18:00 reminder on the eve of a lesson, { job: 'absent' } the 20:00 message to a family whose child
-//             was not at today's lesson, { job: 'week' } the Monday 9:00 summary of the week just gone. Each message
+//             was not at today's lesson, { job: 'week' } the Monday 9:00 summary of the week just gone; { job: 'notice',
+//             id, day, text, send } is called by hand for one message of the owner to every linked family: without
+//             send: true it only counts who would get it. Each message
 //             goes out once (tez_aytish_notifications).
 // Mass rules (approved by the owner on 2026-11-17; homework added 2026-11-18). A season is a calendar month in
 // Asia/Tashkent and starts at 30 kg.
@@ -35,6 +37,10 @@
 // student said with 0 or 1 star (one never said counts as 0, so a missed lesson leaves the whole module). It opens
 // once the student's lesson is over and closes when the group's next lesson opens. A homework whose deadline falls
 // before HOMEWORK_FROM is not asked for in the week bonus, so no one loses a bonus earned before this existed.
+// The extra set (owner, 2026-12-22, a New Year gift): two days after the week's last lesson the whole of a second module
+// opens at home until the next lesson (public.tez_aytish_extra_of picks and keeps it; the switch is the row 'extra_home'
+// of tez_aytish_settings). Each of its tongue twisters gives +0.5 kg and +0.5 per star. It is a gift: it is never
+// counted in the week bonus, the streak or the whole homework, and no reminder is sent for it.
 // Mass is never taken away.
 // A lesson took place if at least one student of the group came. Lessons before a student joined the group are not
 // counted against them. Titles start at 30 / 35 / 45 / 60 / 80 / 100 kg. The mass of the running season is counted on
@@ -73,7 +79,9 @@ const BADGES: { kind: string; name: string; note: string }[] = [
   { kind: 'no_miss', name: 'Darssiz oy', note: 'Oy davomida bironta dars qoldirilmadi' },
 ];
 const BONUS_NAME: Record<string, string> = { ...Object.fromEntries(BADGES.map((b) => [b.kind, b.name])),
-  streak: 'Uyga vazifa seriyasi', praise: 'Oʻqituvchidan: Barakalla!' };
+  streak: 'Uyga vazifa seriyasi', praise: 'Oʻqituvchidan: Barakalla!', extra: 'Qoʻshimcha tez aytishlar' };
+// Home checks outside the lesson's module are the extra set; it exists for lessons from this day on.
+const EXTRA_FROM = '2026-12-20';
 // Homework in the trainer went live on 2026-11-18, but a week bonus is only asked to include it once every family
 // has had a week to see it: the first deadline that counts is the one of the lesson on 2026-11-22.
 const HOMEWORK_FROM = '2026-11-23';
@@ -217,6 +225,7 @@ type Mass = {
   lessons: { key: string; said: number; stars: number; kg: number }[];
   homework: { key: string; day: string; said: number; of: number; stars: number; whole: boolean; kg: number }[];
   weeks: { day: string; kg: number }[];
+  extras: { key: string; day: string; said: number; stars: number; kg: number }[];
 };
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -273,7 +282,7 @@ function seasonMass(season: string, today: string, kids: Kid[], results: Res[], 
   };
   const out = new Map<string, Mass>();
   for (const kid of kids) {
-    const lessons: Mass['lessons'] = [], homework: Mass['homework'] = [], weeks: Mass['weeks'] = [], missed: string[] = [];
+    const lessons: Mass['lessons'] = [], homework: Mass['homework'] = [], weeks: Mass['weeks'] = [], missed: string[] = [], extras: Mass['extras'] = [];
     for (const key of held) {
       if (key < season || key >= end) continue;
       const tw = done.get(`${kid.id}|${key}`);
@@ -287,6 +296,12 @@ function seasonMass(season: string, today: string, kids: Kid[], results: Res[], 
       if (key < kid.joined || key > today) continue;
       const hw = homeworkSet(plans.get(key)!, done.get(`${kid.id}|${key}`), key < today || late);
       const mine = home.get(`${kid.id}|${key}`);
+      if (mine && key >= EXTRA_FROM) {
+        const plus = [...mine].filter(([id]) => !plans.get(key)!.ids.includes(id)).map(([, h]) => h);
+        const last = plus.reduce((a, h) => (h.day > a ? h.day : a), '');
+        const st = plus.reduce((a, h) => a + h.stars, 0);
+        if (plus.length && last >= season && last < end) extras.push({ key, day: last, said: plus.length, stars: st, kg: round1(KG.home * plus.length + KG.homeStar * st) });
+      }
       if (!hw.length || !mine) continue;
       const lesson = done.get(`${kid.id}|${key}`);
       let kg = 0, stars = 0, said = 0, day = '';
@@ -386,10 +401,10 @@ function seasonMass(season: string, today: string, kids: Kid[], results: Res[], 
     const last = own.length ? own[own.length - 1] : null;
     out.set(kid.id, {
       kg: round1(KG.start + lessons.reduce((a, l) => a + l.kg, 0) + homework.reduce((a, h) => a + h.kg, 0)
-        + weeks.reduce((a, w) => a + w.kg, 0) + bonuses.reduce((a, x) => a + x.kg, 0)),
-      stars: lessons.reduce((a, l) => a + l.stars, 0) + homework.reduce((a, h) => a + h.stars, 0),
+        + weeks.reduce((a, w) => a + w.kg, 0) + bonuses.reduce((a, x) => a + x.kg, 0) + extras.reduce((a, x) => a + x.kg, 0)),
+      stars: lessons.reduce((a, l) => a + l.stars, 0) + homework.reduce((a, h) => a + h.stars, 0) + extras.reduce((a, x) => a + x.stars, 0),
       dim: !!last && !came.has(`${kid.id}|${last}`), // missed the group's latest lesson: the hologram is "discharged"
-      missed, lessons, homework, weeks, bonuses,
+      missed, lessons, homework, weeks, bonuses, extras,
     });
   }
   return out;
@@ -521,7 +536,7 @@ async function profile(me: Me, b: any, today: string) {
     finishedSeasons(s, g, students, season),
     homeworkState(s, g, today),
   ]);
-  const m = mass.get(s.id) ?? { kg: KG.start, stars: 0, dim: false, missed: [], lessons: [], homework: [], weeks: [], bonuses: [] };
+  const m = mass.get(s.id) ?? { kg: KG.start, stars: 0, dim: false, missed: [], lessons: [], homework: [], weeks: [], bonuses: [], extras: [] };
   // Newest first; within one day the homework comes after the lesson in time, so it is listed above it.
   const rank: Record<string, number> = { bonus: 0, homework: 1, week: 2, lesson: 3, missed: 4 };
   const history = [
@@ -529,10 +544,16 @@ async function profile(me: Me, b: any, today: string) {
     ...m.homework.map((h) => ({ type: 'homework', day: h.day, kg: h.kg, said: h.said, of: h.of, stars: h.stars, whole: h.whole })),
     ...m.weeks.map((w) => ({ type: 'week', day: w.day, kg: w.kg })),
     ...m.bonuses.map((x) => ({ type: 'bonus', day: x.day, kg: x.kg, kind: x.kind, name: BONUS_NAME[x.kind] ?? x.kind, n: x.n })),
+    ...m.extras.map((x) => ({ type: 'bonus', day: x.day, kg: x.kg, kind: 'extra', name: BONUS_NAME.extra, n: x.said })),
     ...m.missed.map((day) => ({ type: 'missed', day, kg: 0 })),
   ].sort((x, y) => (x.day < y.day ? 1 : x.day > y.day ? -1 : rank[x.type] - rank[y.type]));
   const lesson = typeof b?.lessonKey === 'string' && DATE.test(b.lessonKey) ? m.lessons.find((l) => l.key === b.lessonKey) ?? null : null;
-  const homeGain = typeof b?.lessonKey === 'string' && DATE.test(b.lessonKey) ? m.homework.find((h) => h.key === b.lessonKey) ?? null : null;
+  // What home gave for that lesson: its homework and, on top, its extra set.
+  const homeHw = typeof b?.lessonKey === 'string' && DATE.test(b.lessonKey) ? m.homework.find((h) => h.key === b.lessonKey) ?? null : null;
+  const homePlus = typeof b?.lessonKey === 'string' ? m.extras.find((x) => x.key === b.lessonKey) ?? null : null;
+  const homeGain = homePlus ? { key: homePlus.key, kg: round1((homeHw?.kg ?? 0) + homePlus.kg), said: (homeHw?.said ?? 0) + homePlus.said,
+    of: (homeHw?.of ?? 0) + hw.extra.length, stars: (homeHw?.stars ?? 0) + homePlus.stars, whole: !!homeHw?.whole } : homeHw;
+  const open = withExtra(hw);
   const end = addDays(addMonths(season, 1), -1);
   return {
     ok: true, staff, today,
@@ -542,7 +563,7 @@ async function profile(me: Me, b: any, today: string) {
     seenKg: seen.data && seen.data.season === season ? Number(seen.data.kg) : null,
     lesson: lesson ? { key: lesson.key, kg: lesson.kg, before: round1(m.kg - lesson.kg), said: lesson.said, stars: lesson.stars } : null,
     home: homeGain ? { key: homeGain.key, kg: homeGain.kg, before: round1(m.kg - homeGain.kg), said: homeGain.said, of: homeGain.of, stars: homeGain.stars, whole: homeGain.whole } : null,
-    homework: { state: hw.state, left: hw.left, total: hw.total, due: hw.due, dueLabel: hw.due ? dayLabel(hw.due) : null, missed: hw.missed },
+    homework: { state: open.state, left: open.left, total: open.total, due: hw.due, dueLabel: hw.due ? dayLabel(hw.due) : null, missed: hw.missed },
     badges: BADGES.map((b) => {
       const got = m.bonuses.filter((x) => x.kind === b.kind);
       return { ...b, got: got.length, day: got.length ? got[got.length - 1].day : null, kg: got.reduce((a, x) => a + x.kg, 0) };
@@ -560,7 +581,8 @@ function weekBoard(students: StudentRow[], mass: Map<string, Mass>, today: strin
   const rows = students.map((s) => {
     const m = mass.get(s.id);
     const stars = (m?.lessons ?? []).filter((l) => l.key >= from).reduce((a, l) => a + l.stars, 0)
-      + (m?.homework ?? []).filter((h) => h.day >= from).reduce((a, h) => a + h.stars, 0);
+      + (m?.homework ?? []).filter((h) => h.day >= from).reduce((a, h) => a + h.stars, 0)
+      + (m?.extras ?? []).filter((x) => x.day >= from).reduce((a, x) => a + x.stars, 0);
     return { id: s.id, name: s.first_name, stars };
   }).sort((a, b) => b.stars - a.stars || a.name.localeCompare(b.name));
   return { from, top: rows.filter((r) => r.stars > 0).slice(0, 3), all: rows };
@@ -600,9 +622,9 @@ async function finishedSeasons(s: StudentRow, g: GroupRow, students: StudentRow[
 
 type HwState = {
   state: 'none' | 'waiting' | 'open' | 'done'; key: string | null; due: string | null; missed: boolean;
-  total: number; left: number; ids: number[]; lesson: Map<number, number>; home: Map<number, HomeDone>;
+  total: number; left: number; ids: number[]; extra: number[]; lesson: Map<number, number>; home: Map<number, HomeDone>;
 };
-const EMPTY_HW: HwState = { state: 'none', key: null, due: null, missed: false, total: 0, left: 0, ids: [], lesson: new Map(), home: new Map() };
+const EMPTY_HW: HwState = { state: 'none', key: null, due: null, missed: false, total: 0, left: 0, ids: [], extra: [], lesson: new Map(), home: new Map() };
 
 // What this student has to say at home right now: the homework of the group's current lesson, due when the next
 // lesson opens. Nothing before the student's lesson is over; the whole module when the lesson was missed.
@@ -631,20 +653,34 @@ async function homeworkState(s: StudentRow, g: GroupRow, today: string): Promise
   const over = l.key < today || lateHour();
   const ids = homeworkSet(l.plan, lesson, over);
   const came = att.data?.status === 'keldi' || lesson.size > 0;
-  const base = { key: l.key, due: l.next, missed: !came, ids, lesson, home, total: ids.length };
+  const extra = over ? (await extraSet(g.id, l.key, today)).filter((id) => !l.plan!.ids.includes(id)) : [];
+  const base = { key: l.key, due: l.next, missed: !came, ids, extra, lesson, home, total: ids.length };
   if (!ids.length) return { ...EMPTY_HW, ...base, state: over || lesson.size >= l.plan.classIds.length ? 'done' : 'waiting', left: 0 };
   const left = ids.filter((id) => !home.has(id)).length;
   return { ...base, state: left ? 'open' : 'done', left };
 }
 
+// The extra set open now for a lesson (empty before it opens). It is a gift on top: without it the homework still works.
+async function extraSet(gid: string, lessonKey: string, today: string): Promise<number[]> {
+  const { data, error } = await db.rpc('tez_aytish_extra_of', { p_group: gid, p_lesson: lessonKey, p_today: today });
+  if (error) { console.error('tez-aytish-profile extra set', error.message); return []; }
+  return (Array.isArray(data) ? data : []).map(Number);
+}
+// What the child can say at home now, for the page: the homework and then the extra set.
+function withExtra(hw: HwState) {
+  const plus = hw.extra.filter((id) => !hw.home.has(id)).length;
+  return { state: plus && hw.state === 'done' ? 'open' as const : hw.state, left: hw.left + plus, total: hw.total + hw.extra.length };
+}
+
 async function homeworkNow(me: Me, b: any, today: string) {
   const { student: s, group: g, staff } = await accessTo(me, b?.studentId);
   const hw = await homeworkState(s, g, today);
+  const open = withExtra(hw);
   return {
     ok: true, staff, today, studentId: s.id, name: fullName(s), firstName: s.first_name, group: g.name,
-    state: hw.state, lessonKey: hw.key, lessonLabel: hw.key ? dayLabel(hw.key) : null,
-    due: hw.due, dueLabel: hw.due ? dayLabel(hw.due) : null, missed: hw.missed, total: hw.total, left: hw.left,
-    twisters: hw.ids.map((id) => ({ id, lessonStars: hw.lesson.has(id) ? hw.lesson.get(id)! : null, stars: hw.home.get(id)?.stars ?? null, done: hw.home.has(id) })),
+    state: open.state, lessonKey: hw.key, lessonLabel: hw.key ? dayLabel(hw.key) : null,
+    due: hw.due, dueLabel: hw.due ? dayLabel(hw.due) : null, missed: hw.missed, total: open.total, left: open.left,
+    twisters: [...hw.ids, ...hw.extra].map((id) => ({ id, extra: hw.extra.includes(id), lessonStars: hw.lesson.has(id) ? hw.lesson.get(id)! : null, stars: hw.home.get(id)?.stars ?? null, done: hw.home.has(id) })),
     kg: { said: KG.home, star: KG.homeStar, whole: KG.homeAll },
   };
 }
@@ -700,6 +736,7 @@ async function cronAllowed(req: Request) {
 // job 'week':     Monday morning, the week just gone.
 // A message is logged per student, lesson and kind, so a second run sends nothing. The self-test only previews.
 async function cron(b: any, today: string, preview: boolean) {
+  if (b?.job === 'notice') return await notice(b, preview);
   const job = ['absent', 'homework', 'week'].includes(b?.job) ? String(b.job) : null;
   if (!job) fail(400, 'bad_job');
   const { data: groups, error } = await db.from('tez_aytish_groups').select(GROUP_COLS).is('archived_at', null);
@@ -742,6 +779,28 @@ async function cron(b: any, today: string, preview: boolean) {
   return { ok: true, job, today, preview, messages: out.length, sent: out.reduce((a, x) => a + x.sent, 0), details: out.slice(0, 20) };
 }
 
+// One message of the owner to every family linked in the bot. It goes out once per student (the log row of `day` and
+// `id`), and only with send: true; otherwise the answer says who would get it and nothing is written.
+async function notice(b: any, preview: boolean) {
+  const id = String(b?.id ?? ''), day = String(b?.day ?? ''), text = typeof b?.text === 'string' ? b.text.trim() : '';
+  if (!/^[a-z_]{2,20}$/.test(id) || ['absent', 'homework_due', 'week', 'keldi', 'lesson'].includes(id) || !DATE.test(day)) fail(400, 'bad_notice');
+  if (!text || text.length > 3000) fail(400, 'bad_text');
+  const send = b?.send === true && !preview;
+  const { data: groups, error } = await db.from('tez_aytish_groups').select(GROUP_COLS).is('archived_at', null);
+  if (error) throw new Error('groups_query_failed');
+  let students = 0, recipients = 0, sent = 0;
+  for (const g of (groups ?? []) as any[]) for (const s of await groupStudents(g.id)) {
+    if (send) {
+      const res = await sendOnce(s.id, day, id, text, s.id, false);
+      if (res) { students++; recipients += res.recipients; sent += res.sent; }
+      continue;
+    }
+    const { count } = await db.from('tez_aytish_family_links').select('student_id', { count: 'exact', head: true }).eq('student_id', s.id).eq('active', true);
+    if (count) { students++; recipients += count; }
+  }
+  return { ok: true, job: 'notice', id, day, send, students, recipients, sent };
+}
+
 // Monday morning: what the week just gone brought, for every family of the group. The week is Monday to Sunday,
 // so on a Monday it is the seven days before today.
 async function weekMessages(g: GroupRow, today: string, preview: boolean) {
@@ -761,11 +820,12 @@ async function weekMessages(g: GroupRow, today: string, preview: boolean) {
     const bonuses = m.bonuses.filter((x) => x.day >= from && x.day < today);
     const weeksKg = m.weeks.filter((x) => x.day >= from && x.day <= today).reduce((a, x) => a + x.kg, 0);
     const missed = m.missed.filter((x) => x >= from && x < today);
+    const extras = m.extras.filter((x) => x.day >= from && x.day < today);
     // a week with nothing in it needs no message
-    if (!lessons.length && !homework.length && !missed.length) continue;
+    if (!lessons.length && !homework.length && !missed.length && !extras.length) continue;
     const gained = round1(lessons.reduce((a, x) => a + x.kg, 0) + homework.reduce((a, x) => a + x.kg, 0)
-      + bonuses.reduce((a, x) => a + x.kg, 0) + weeksKg);
-    const stars = lessons.reduce((a, x) => a + x.stars, 0) + homework.reduce((a, x) => a + x.stars, 0);
+      + bonuses.reduce((a, x) => a + x.kg, 0) + extras.reduce((a, x) => a + x.kg, 0) + weeksKg);
+    const stars = lessons.reduce((a, x) => a + x.stars, 0) + homework.reduce((a, x) => a + x.stars, 0) + extras.reduce((a, x) => a + x.stars, 0);
     const place = board.all.findIndex((r) => r.id === s.id) + 1;
     const text = `📅 ${fullName(s)} · haftalik natija\n${g.name} · ${dayLabel(from)} — ${dayLabel(addDays(today, -1))}\n\n`
       + `Darslar: ${lessons.length} ta${missed.length ? `, qoldirilgan: ${missed.length} ta` : ''}\n`
@@ -857,7 +917,14 @@ function unitCheck() {
   const kinds = (x: string) => badged.get(A)!.bonuses.filter((b) => b.kind === x).length;
   const praised = seasonMass('2026-12-01', '2026-12-05', [{ id: A, joined: '2026-11-01' }], rows(A, '2026-12-05', [3, 2, 0, 0]), [], new Map(), days, false,
     [{ student_id: A, kind: 'praise', ref: '2026-12-05', kg: 1, created_at: '2026-12-05T10:00:00Z' }]);
+  // the extra set of the lesson of 20 Dec: two tongue twisters of another module said on the 22nd with 3 and 0 stars
+  const gift = (sets: Res[]) => seasonMass('2026-12-01', '2026-12-22', [{ id: A, joined: '2026-11-01' }], sets, [], new Map([['2026-12-20', plan]]), days).get(A)!;
+  const base20 = [...rows(A, '2026-12-20', [3, 3, 3, 3]), ...rows(A, '2026-12-20', [0, 0, 0, 0, 2], 'home', '2026-12-20').filter((r) => r.twister_id === 5)];
+  const more = [{ student_id: A, lesson_key: '2026-12-20', twister_id: 9, stars: 3, kind: 'home', created_at: '2026-12-22T10:00:00Z' },
+    { student_id: A, lesson_key: '2026-12-20', twister_id: 10, stars: 0, kind: 'home', created_at: '2026-12-22T10:01:00Z' }];
+  const g0 = gift(base20), g1 = gift([...base20, ...more]);
   const cases: [string, unknown, unknown][] = [
+    ['the extra set: 2 said (1) + 3 stars (1.5)', round1(g1.kg - g0.kg), 2.5], ['the extra set leaves the homework as it was', JSON.stringify(g1.homework), JSON.stringify(g0.homework)],
     ['8 lessons with 5 stars', plain(full.get(A)!), 94], ['4 good weeks', full.get(A)!.weeks.length, 4], ['one lesson missed, no stars', plain(full.get(B)!), 67],
     ['the missed day', full.get(B)!.missed.join(), '2026-12-12'], ['dim after a missed lesson', mid.get(B)!.dim, true], ['not dim', mid.get(A)!.dim, false],
     ['a mark alone', plain(mark.get(A)!), 32], ['title of 99.5 kg', TITLES[titleIndex(99.5)].name, 'Chempion'], ['title of 100 kg', TITLES[titleIndex(100)].name, 'Afsona'],
