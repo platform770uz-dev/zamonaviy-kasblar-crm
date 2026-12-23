@@ -1310,7 +1310,7 @@ window.addEventListener("message", (event) => {
 // Раздел «Тест» (только владельцу): экраны родителя, ученика и учителя рядом. Сама страница — test/index.html: настоящие
 // страницы ботов на выдуманных данных, без сервера и без входа в CRM. Подробно — «Раздел «Тест»» в CLAUDE.md.
 function renderTestPage(reload) {
-  const frame = $("testFrame"), url = "./test/?v=2&lang=" + (state.language === "ru" ? "ru" : "uz");
+  const frame = $("testFrame"), url = "./test/?v=3&lang=" + (state.language === "ru" ? "ru" : "uz");
   if (reload && frame.getAttribute("src") === url) frame.contentWindow.location.reload();
   else if (frame.getAttribute("src") !== url) frame.src = url;
 }

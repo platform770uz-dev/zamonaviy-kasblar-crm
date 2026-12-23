@@ -57,6 +57,14 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .log time{margin-right:8px;color:var(--muted);font-variant-numeric:tabular-nums}
 .toast{position:fixed;left:50%;bottom:22px;max-width:min(560px,92vw);padding:10px 16px;border-radius:12px;background:var(--navy);color:#fff;font-size:13px;opacity:0;pointer-events:none;transform:translate(-50%,8px);transition:.2s}
 .toast.on{opacity:1;transform:translate(-50%,0)}
+/* широкий экран: журнал справа, телефоны выше */
+@media(min-width:1180px){
+  body{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) 250px}
+  .bar{grid-column:1/-1}
+  .log{height:auto}
+  .log li{padding:4px 0;border-bottom:1px solid #eef1f7}
+  .log time{display:block}
+}
 @media(max-width:1010px){.phones{justify-content:start}}
 @media(max-width:760px){
   body{padding:8px;gap:8px}
