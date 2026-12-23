@@ -1425,3 +1425,18 @@ body.b2b-max .b2b-min{display:flex;align-items:center;justify-content:center;pos
 .money-expense-dialog .callback-calendar select{height:44px;width:100%;min-width:0;border:1px solid #d9dce0;border-radius:10px;padding:0 10px;background:#fff;color:inherit;font:inherit;font-size:15px}
 .money-expense-dialog .callback-calendar input{width:100%;min-width:0}
 @media(max-width:520px){.money-expense-pair{grid-template-columns:1fr}}
+
+/* ---------- superayiq-12: раздел «Тест» — экраны родителя, ученика и учителя рядом, на всю ширину (2026-12-23) ----------
+   Те же правила, что у «Приложения B2B» (superayiq-10); своей рамки у фрейма нет: внутри уже три телефона. */
+.workspace:has(#testPage.active){width:100%;max-width:none;padding:18px 24px 16px}
+#testPage.active{display:flex;flex-direction:column;height:calc(100vh - 92px);height:calc(100dvh - 92px);min-height:640px}
+#testPage .page-heading{flex:none;align-items:center;margin-bottom:10px}
+#testPage .b2b-frame-wrap{border-radius:14px;background:#f5f7fb}
+#testPage .b2b-frame{background:#f5f7fb}
+@media(max-width:1199px){#testPage .page-heading .subtle{display:none}}
+@media(max-width:760px){
+  .workspace:has(#testPage.active){padding:12px 10px calc(72px + env(safe-area-inset-bottom))}
+  #testPage.active{height:calc(100vh - 142px - env(safe-area-inset-bottom));height:calc(100dvh - 142px - env(safe-area-inset-bottom));min-height:560px}
+  #testPage .page-heading{margin-bottom:10px}
+  #testFull{display:none}
+}

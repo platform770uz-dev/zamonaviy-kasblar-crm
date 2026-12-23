@@ -63,6 +63,9 @@ export const uzPhrases = {
   "Рабочая панель бота SUPER AYIQ B2B: бизнесы, карта, встречи, сделки": "SUPER AYIQ B2B botining ish paneli: bizneslar, xarita, uchrashuvlar, bitimlar",
   "Бизнесы, карта, встречи и сделки менеджеров — то же приложение, что в Telegram.": "Menejerlarning bizneslari, xaritasi, uchrashuvlari va bitimlari — Telegram’dagi ilovaning o‘zi.",
   "Не удалось открыть приложение B2B. Нажмите «Обновить»": "B2B ilovasini ochib bo‘lmadi. «Yangilash»ni bosing",
+  // Раздел «Тест» (2026-12-23)
+  "Тест": "Test", "Экраны родителя, ученика и учителя рядом, на выдуманных данных": "Ota-ona, o‘quvchi va ustoz ekranlari yonma-yon, o‘ylab topilgan ma’lumotlarda",
+  "Настоящие экраны ботов на выдуманных данных: детям, родителям и учителям ничего не уходит.": "Botlarning haqiqiy ekranlari, o‘ylab topilgan ma’lumotlarda: bolalar, ota-onalar va ustozlarga hech narsa yuborilmaydi.",
   "Запрос отправлен руководителю": "So‘rov rahbarga yuborildi", "Доступ закрыт": "Kirish yopilgan",
   "Руководитель подтвердит вход в Telegram. Как только он нажмёт «Ruxsat berish», CRM откроется сама.": "Rahbar Telegram’da tasdiqlaydi. U «Ruxsat berish»ni bosishi bilan CRM o‘zi ochiladi.",
   "Руководитель закрыл вход для этого аккаунта. Если это ошибка — напишите ему.": "Rahbar bu akkaunt uchun kirishni yopgan. Xato bo‘lsa — unga yozing.",

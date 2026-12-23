@@ -6,7 +6,7 @@ import { createWorld, IDS } from "./world.js?v=1";
 const lang = new URLSearchParams(location.search).get("lang") === "uz" ? "uz" : "ru";
 const T = {
   ru: {
-    title: "Тест", answer: "Чем закончится проверка голоса:", wrong: "Ошибка", deaf: "Не расслышал", again: "Начать заново:", after: "После урока", before: "До урока", remind: "Вечернее напоминание",
+    title: "Тест", answer: "Проверка голоса:", wrong: "Ошибка", deaf: "Не расслышал", again: "Начать заново:", after: "После урока", before: "До урока", remind: "Вечернее напоминание",
     voice: "Голос:", demo: "Условный", mine: "Мой микрофон", log: "Что произошло", empty: "Нажимай в любом телефоне: здесь будет видно, что и где изменилось.",
     parent: "Родитель", pupil: "Ученик", teacher: "Учитель", dil: "Дилноза, мама Али", ali: "Али, 9 лет", zar: "Зарина",
     chat: "Чат бота", ayiq: "Super Ayiq", home: "Скороговорки", lesson: "Урок", profile: "Профиль",
@@ -15,7 +15,7 @@ const T = {
     menu: "Profil", today: "сегодня", earlier: "раньше",
   },
   uz: {
-    title: "Test", answer: "Ovoz tekshiruvi natijasi:", wrong: "Xato", deaf: "Eshitilmadi", again: "Qaytadan boshlash:", after: "Darsdan keyin", before: "Darsdan oldin", remind: "Kechki eslatma",
+    title: "Test", answer: "Ovoz tekshiruvi:", wrong: "Xato", deaf: "Eshitilmadi", again: "Qaytadan boshlash:", after: "Darsdan keyin", before: "Darsdan oldin", remind: "Kechki eslatma",
     voice: "Ovoz:", demo: "Shartli", mine: "Mening mikrofonim", log: "Nima bo‘ldi", empty: "Istalgan telefonda bosing: nima va qayerda o‘zgargani shu yerda ko‘rinadi.",
     parent: "Ota-ona", pupil: "O‘quvchi", teacher: "Ustoz", dil: "Dilnoza, Alining onasi", ali: "Ali, 9 yosh", zar: "Zarina",
     chat: "Bot chati", ayiq: "Super Ayiq", home: "Tez aytish", lesson: "Dars", profile: "Profil",
@@ -148,9 +148,10 @@ function buildChat(P, title, bot) {
   send.append(btn("menu", T.menu, () => openMini(P, "tez-aytish/?kc=1")), btn("cmd", "/farzandlarim", () => world.command("/farzandlarim")), btn("cmd", "/start", () => world.command("/start")));
   chat.append(msgs, send); node.append(head, chat);
   const time = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(11, 16), day = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(0, 10);
-  let drawn = 0;
+  let drawn = -1;
   function draw() {
     const list = world.state.chat;
+    if (list.length === drawn) return 0; // новых сообщений нет: чат не трогаем, чтобы не сбить прокрутку
     msgs.replaceChildren();
     let was = "";
     for (const m of list) {
@@ -165,7 +166,7 @@ function buildChat(P, title, bot) {
     const fresh = list.length - drawn; drawn = list.length;
     return fresh;
   }
-  return { node, draw, reset() { drawn = 0; } };
+  return { node, draw, reset() { drawn = -1; } };
 }
 
 // ---------- журнал и синхронизация ----------

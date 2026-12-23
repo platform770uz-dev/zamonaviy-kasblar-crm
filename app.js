@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-51";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-53";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -135,7 +135,7 @@ function statusPill(status) {
 // После обновления страницы (F5) возвращаем открытый раздел: запоминаем его в браузере.
 const viewMemoryKey = "crm.lastView.v1";
 const viewMemory = { ready: false };
-const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access", "b2b"]);
+const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access", "b2b", "test"]);
 // ---------- Доступ по разделам (вход через Google, с 2026-11-30) ----------
 // state.access — ответ crm_access_me: owner — владелец (всё); legacy — прежний вход по PIN или ссылке из бота
 // (как было до разделов); иначе Google-сотрудник: status approved и разделы sections, которые отметил владелец.
@@ -150,7 +150,7 @@ function canPage(page) {
   if (page === "hr") return state.manager || (isGoogleStaff() && canSection("vacancies"));
   if (page === "script") return canSection("script");
   if (page === "bloggers" || page === "shows" || page === "autopilot") return canSection("archive");
-  if (page === "access" || page === "b2b") return Boolean(state.access?.owner);
+  if (page === "access" || page === "b2b" || page === "test") return Boolean(state.access?.owner);
   return true;
 }
 function applySectionNav() {
@@ -230,6 +230,7 @@ function setPage(page) {
   if (page === "access") renderAccessPage();
   if (page === "b2b") renderB2bPage(false);
   else document.body.classList.remove("b2b-max");
+  if (page === "test") renderTestPage(false);
 }
 function showLogin(message, error) {
   $("sidebar").classList.add("hidden");
@@ -1273,6 +1274,7 @@ function b2bReset() {
   frame.hidden = true;
   frame.removeAttribute("src");
   delete frame.dataset.until;
+  $("testFrame").removeAttribute("src"); // заодно закрываем раздел «Тест»: в нём мог быть включён микрофон
   document.body.classList.remove("b2b-max");
 }
 // Вернулись на вкладку CRM, а вход в приложении скоро кончится (вкладку оставили на ночь) — открываем его с новым входом.
@@ -1283,8 +1285,7 @@ $("b2bFrame").addEventListener("load", () => { if ($("b2bFrame").getAttribute("s
 $("b2bReload").onclick = () => renderB2bPage(true, false);
 // «На весь экран»: полноэкранный режим браузера, а где браузер его не даёт — приложение на всё окно, «✕» сворачивает.
 const b2bMaximize = (on) => document.body.classList.toggle("b2b-max", on);
-$("b2bFull").onclick = () => {
-  const frame = $("b2bFrame");
+function frameFullscreen(frame) {
   if (frame.hidden) return;
   const full = frame.requestFullscreen || frame.webkitRequestFullscreen;
   if (!full || (document.fullscreenEnabled ?? document.webkitFullscreenEnabled) === false) { b2bMaximize(true); return; }
@@ -1292,7 +1293,8 @@ $("b2bFull").onclick = () => {
   const fallback = setTimeout(() => { if (!document.fullscreenElement && !document.webkitFullscreenElement) b2bMaximize(true); }, 1200);
   const refused = () => { clearTimeout(fallback); b2bMaximize(true); };
   try { Promise.resolve(full.call(frame)).catch(refused); } catch { refused(); }
-};
+}
+$("b2bFull").onclick = () => frameFullscreen($("b2bFrame"));
 document.addEventListener("fullscreenchange", () => { if (document.fullscreenElement) b2bMaximize(false); });
 $("b2bMin").onclick = () => b2bMaximize(false);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") b2bMaximize(false); });
@@ -1305,6 +1307,16 @@ window.addEventListener("message", (event) => {
   if (typeof data === "string") { try { data = JSON.parse(data); } catch { return; } }
   if (data?.eventType === "web_app_close") renderB2bPage(true, true);
 });
+// Раздел «Тест» (только владельцу): экраны родителя, ученика и учителя рядом. Сама страница — test/index.html: настоящие
+// страницы ботов на выдуманных данных, без сервера и без входа в CRM. Подробно — «Раздел «Тест»» в CLAUDE.md.
+function renderTestPage(reload) {
+  const frame = $("testFrame"), url = "./test/?v=2&lang=" + (state.language === "ru" ? "ru" : "uz");
+  if (reload && frame.getAttribute("src") === url) frame.contentWindow.location.reload();
+  else if (frame.getAttribute("src") !== url) frame.src = url;
+}
+$("testReload").onclick = () => renderTestPage(true);
+$("testFull").onclick = () => frameFullscreen($("testFrame"));
+$("testMin").onclick = () => b2bMaximize(false);
 function closeMobileMore() {
   $("mobileMoreSheet").classList.add("hidden");
   $("mobileMore").setAttribute("aria-expanded", "false");
@@ -3844,7 +3856,7 @@ $("copyAutopilotPrompt").onclick=async()=>{try{await navigator.clipboard.writeTe
 
 const i18n = { ru: { navHr: "Вакансии", navBloggers: "Блогеры", navShows: "Заявки на шоу", navAutopilot: "Автопилот", autopilotTitle: "Автопилот", autopilotSubtitle: "Выберите блогера и параметры — CRM подготовит запрос.", newTab: "Новая вкладка", bloggersTitle: "Блогеры и реклама", bloggersSubtitle: "Автопилот и ресерч сгруппированы по профилю источника.", hrTitle: "Вакансии", hrSubtitle: "Каждая кампания — своя папка. Новая кампания появляется здесь сама.", showsTitle: "Заявки на ТВ-шоу", showsSubtitle: "Бренд-фейс и мобилографы в одном списке.", addPromo: "Добавить рекламу", addShow: "Добавить заявку", researchTitle: "Ресерч в Chrome раз в 2 недели", last7: "Последние 7 дней", allTime: "За всё время", allStages: "Все этапы", new: "Новая", contacted: "Связались", interview: "Собеседование", hired: "Принята", rejected: "Отказ", reviewed: "Просмотрена", casting: "Кастинг", chosen: "Выбрана", allCategories: "Все категории", brandFace: "Бренд-фейс", mobileographer: "Мобилограф", promoSearch: "Бизнес, блогер или телефон", searchNamePhone: "Имя или телефон", showSearch: "Имя, телефон или город" }, uz: { navHr: "Vakansiyalar", navBloggers: "Blogerlar", navShows: "Shou arizalari", navAutopilot: "Avtopilot", autopilotTitle: "Avtopilot", autopilotSubtitle: "Blogerni tanlang — CRM qidiruv so‘rovini tayyorlaydi.", newTab: "Yangi bo‘lim", bloggersTitle: "Blogerlar va reklama", bloggersSubtitle: "Avtopilot natijalari manba profili bo‘yicha guruhlangan.", hrTitle: "Vakansiyalar", hrSubtitle: "Har bir kampaniya — alohida papka. Yangi kampaniya bu yerda o‘zi paydo bo‘ladi.", showsTitle: "TV-shou arizalari", showsSubtitle: "Brend-feys va mobilograflar bitta ro‘yxatda.", addPromo: "Reklama qo‘shish", addShow: "Ariza qo‘shish", researchTitle: "Chrome’da har 2 haftada qidiruv", last7: "Oxirgi 7 kun", allTime: "Barcha vaqt", allStages: "Barcha bosqichlar", new: "Yangi", contacted: "Bog‘lanildi", interview: "Suhbat", hired: "Qabul qilindi", rejected: "Rad etildi", reviewed: "Ko‘rib chiqildi", casting: "Kasting", chosen: "Tanlandi", allCategories: "Barcha toifalar", brandFace: "Brend-feys", mobileographer: "Mobilograf", promoSearch: "Biznes, bloger yoki telefon", searchNamePhone: "Ism yoki telefon", showSearch: "Ism, telefon yoki shahar" } };
 function applyLanguage() { document.documentElement.lang = state.language === "ru" ? "ru" : "uz-Latn"; document.querySelectorAll("[data-i18n]").forEach((node) => { const value = i18n[state.language][node.dataset.i18n]; if (value) node.textContent = value; }); document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { const value = i18n[state.language][node.dataset.i18nPlaceholder]; if (value) node.placeholder = value; }); applyUzTranslation(); }
-$("languageToggle").onclick = () => { state.language = state.language === "ru" ? "uz" : "ru"; localStorage.setItem("crm-language", state.language); applyLanguage(); };
+$("languageToggle").onclick = () => { state.language = state.language === "ru" ? "uz" : "ru"; localStorage.setItem("crm-language", state.language); applyLanguage(); if ($("testPage").classList.contains("active")) renderTestPage(false); };
 function renderLanguageToggle() {
   const toggle = $("languageToggle");
   toggle.innerHTML = '<b class="' + (state.language === "ru" ? "on" : "") + '">RU</b> / <b class="' + (state.language === "uz" ? "on" : "") + '">UZ</b>';
