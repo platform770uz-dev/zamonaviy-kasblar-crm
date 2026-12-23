@@ -13,7 +13,7 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .seg button[aria-pressed=true]{background:#fff;color:var(--blue);font-weight:600;box-shadow:0 1px 3px #0d255726}
 .btn{min-height:38px;padding:0 12px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:13px;font-weight:500;white-space:nowrap}
 .btn:hover{border-color:#b9c4dc}
-.phones{display:grid;flex:1;min-height:0;grid-template-columns:repeat(3,minmax(320px,400px));gap:14px;justify-content:center;overflow-x:auto;scroll-snap-type:x proximity}
+.phones{display:grid;flex:1;min-height:0;grid-template-columns:repeat(3,minmax(calc(300px*var(--s,1)),calc(400px*var(--s,1))));gap:14px;justify-content:center;overflow-x:auto;scroll-snap-type:x proximity}
 .phone{display:flex;flex-direction:column;min-width:0;min-height:0;scroll-snap-align:center}
 .who{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 6px}
 .who h2{margin:0;font-size:15px;font-weight:700}
@@ -33,8 +33,9 @@ button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .head button[hidden]{display:none}
 .head div{flex:1;min-width:0;padding-left:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px}
 .head small{display:block;margin-top:-2px;color:var(--muted);font-weight:400;font-size:11px}
-.screen{position:relative;flex:1;min-height:0}
-.screen iframe{display:block;width:100%;height:100%;border:0;background:#fff}
+.screen{position:relative;flex:1;min-height:0;overflow:hidden}
+/* --s — уменьшение: страница внутри всегда видит экран высотой как у телефона (ставит fit() в app.js) */
+.screen iframe{display:block;width:calc(100%/var(--s,1));height:calc(100%/var(--s,1));transform:scale(var(--s,1));transform-origin:0 0;border:0;background:#fff}
 .cover{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;background:#fff;color:var(--muted);text-align:center}
 .cover[hidden]{display:none}
 .chat{display:flex;flex-direction:column;flex:1;min-height:0;background:#dfe8f1}

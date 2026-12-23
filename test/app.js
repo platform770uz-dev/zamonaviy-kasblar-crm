@@ -111,6 +111,12 @@ async function micStart(screen) {
 function micStop() { if (!mic) return; mic.stream.getTracks().forEach((t) => t.stop()); mic.ctx.close(); mic = null; }
 
 // ---------- телефоны ----------
+// В невысоком окне страницы не сжимаем, а показываем уменьшенными: внутри экран не ниже 580 точек, как у телефона.
+function fit() {
+  const wide = innerWidth > 760, room = $("phones").clientHeight - 124; // 124 — имя, вкладки, рамка и шапка телефона
+  document.documentElement.style.setProperty("--s", String(wide ? Math.min(1, Math.max(0.66, room / 580)) : 1));
+}
+new ResizeObserver(fit).observe($("phones"));
 function buildPhone(p) {
   const node = el("article", "phone"), who = el("div", "who"), tabs = el("div", "tabs"), device = el("div", "device");
   who.append(el("h2", "", T[p.id]), el("small", "", T[p.sub]));
