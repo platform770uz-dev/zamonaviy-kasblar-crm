@@ -154,6 +154,7 @@ function buildChat(P, title, bot) {
   send.append(btn("menu", T.menu, () => openMini(P, "tez-aytish/?kc=1")), btn("cmd", "/farzandlarim", () => world.command("/farzandlarim")), btn("cmd", "/start", () => world.command("/start")));
   chat.append(msgs, send); node.append(head, chat);
   const time = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(11, 16), day = (ms) => new Date(ms + 5 * 3600000).toISOString().slice(0, 10);
+  new ResizeObserver(() => { msgs.scrollTop = msgs.scrollHeight; }).observe(msgs);
   let drawn = -1;
   function draw() {
     const list = world.state.chat;
