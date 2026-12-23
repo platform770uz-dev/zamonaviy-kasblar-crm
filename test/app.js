@@ -1,4 +1,5 @@
-// Раздел «Тест» CRM (с 2026-12-23): три телефона рядом — родитель, ученик, учитель. В телефонах настоящие страницы
+// Раздел «Тест» CRM (с 2026-12-23): как в Telegram — слева список ботов (родитель, ученик, учитель), нажал — открылся
+// его телефон; кнопка «Все рядом» показывает три телефона сразу. В телефонах настоящие страницы
 // ботов (их грузит shim.js), а отвечает им общая песочница world.js, поэтому действие в одном телефоне сразу видно в
 // других. Этот файл — сами телефоны, чат бота родителей, микрофон и кнопки сверху.
 import { createWorld, IDS } from "./world.js?v=1";
@@ -12,6 +13,7 @@ const T = {
     chat: "Чат бота", ayiq: "Super Ayiq", home: "Скороговорки", lesson: "Урок", profile: "Профиль",
     loading: "Открываю экран…", failed: "Экран не открылся. Проверь интернет.", retry: "Открыть снова", reload: "Обновить экран", backTo: "Назад", close: "Закрыть",
     link: "В Telegram здесь открылась бы ссылка. В тесте ничего не отправляется.", noHomework: "Напоминать не о чем: домашка сделана или урок ещё не прошёл.", restarted: "Начали заново.", micOff: "Браузер не дал микрофон. Разреши его для сайта CRM.",
+    chats: "Чаты", bots: { parent: "Бот родителя", pupil: "Бот ученика", teacher: "Бот учителя" }, view: "Вид:", tg: "Как в Telegram", side: "Все рядом", toChats: "К списку чатов",
     menu: "Profil", today: "сегодня", earlier: "раньше",
   },
   uz: {
@@ -21,6 +23,7 @@ const T = {
     chat: "Bot chati", ayiq: "Super Ayiq", home: "Tez aytish", lesson: "Dars", profile: "Profil",
     loading: "Ekran ochilmoqda…", failed: "Ekran ochilmadi. Internetni tekshiring.", retry: "Qayta ochish", reload: "Ekranni yangilash", backTo: "Orqaga", close: "Yopish",
     link: "Telegram’da bu yerda havola ochilardi. Testda hech narsa yuborilmaydi.", noHomework: "Eslatadigan narsa yo‘q: vazifa bajarilgan yoki dars hali o‘tmagan.", restarted: "Qaytadan boshlandi.", micOff: "Brauzer mikrofonni bermadi. CRM saytiga ruxsat bering.",
+    chats: "Chatlar", bots: { parent: "Ota-ona boti", pupil: "O‘quvchi boti", teacher: "Ustoz boti" }, view: "Ko‘rinish:", tg: "Telegramdek", side: "Hammasi yonma-yon", toChats: "Chatlar ro‘yxatiga",
     menu: "Profil", today: "bugun", earlier: "avval",
   },
 }[lang];
@@ -119,10 +122,10 @@ function fit() {
 new ResizeObserver(fit).observe($("phones"));
 function buildPhone(p) {
   const node = el("article", "phone"), who = el("div", "who"), tabs = el("div", "tabs"), device = el("div", "device");
-  who.append(el("h2", "", T[p.id]), el("small", "", T[p.sub]));
+  who.append(btn("up", "←", () => openBot(""), T.toChats), el("h2", "", T[p.id]), el("small", "", T[p.sub]));
   tabs.setAttribute("role", "tablist");
   node.append(who, tabs, device); $("phones").append(node);
-  const P = { p, device, tabs: {}, views: {}, now: "", badge: {}, mini: null };
+  const P = { p, node, item: chatItem(p), fresh: 0, device, tabs: {}, views: {}, now: "", badge: {}, mini: null };
   phones.set(p.id, P);
   p.views.forEach(([key, url, title, bot]) => {
     const b = btn("", T[key], () => show(P, key));
@@ -176,7 +179,40 @@ function buildChat(P, title, bot) {
   return { node, draw, reset() { drawn = -1; } };
 }
 
+// ---------- список чатов, как в Telegram ----------
+let view = "tg", opened = innerWidth > 760 ? "parent" : ""; // opened — открытый бот; на телефоне сначала виден сам список
+const shown = (P) => view === "side" || opened === P.p.id;
+function chatItem(p) {
+  const b = btn("item", null, () => openBot(p.id)), text = el("span", "text"), last = el("span", "last"), time = el("time"), badge = el("i");
+  text.append(el("b", "", T.bots[p.id]), last);
+  b.append(el("span", `ava ${p.id}`, { parent: "👩", pupil: "👦", teacher: "👩‍🏫" }[p.id]), text, time, badge);
+  $("chatList").append(b);
+  return { node: b, last, time, badge };
+}
+function openBot(id) { opened = id; layout(); }
+function layout() {
+  document.body.dataset.view = view; document.body.dataset.open = opened;
+  $("phones").inert = view === "tg" && !opened;
+  for (const P of phones.values()) {
+    P.node.classList.toggle("on", shown(P));
+    P.item.node.setAttribute("aria-current", String(opened === P.p.id));
+    if (shown(P)) P.fresh = 0;
+  }
+  drawChats();
+}
+function drawChats() {
+  const log = world.state.log, said = world.state.chat.at(-1);
+  for (const P of phones.values()) {
+    // новое, что ещё не смотрели, иначе последнее своё; у родителя — последнее сообщение бота, как в Telegram
+    const x = P.p.id === "parent" ? { at: said.at, [lang]: said.text.split("\n")[0] } : P.fresh ? log[0] : log.find((e) => e.who === P.p.id);
+    P.item.last.textContent = x ? x[lang] : T[P.p.sub];
+    P.item.time.textContent = x ? new Date(x.at + 5 * 3600000).toISOString().slice(11, 16) : "";
+    P.item.badge.textContent = P.fresh || "";
+  }
+}
+
 // ---------- журнал и синхронизация ----------
+let logged = 0; // номер последнего события, которое уже посчитано
 function drawLog() {
   const items = world.state.log.map((x) => { const li = el("li", "", x[lang]); li.prepend(el("time", "", new Date(x.at + 5 * 3600000).toISOString().slice(11, 19))); return li; });
   $("log").replaceChildren(...(items.length ? items : [el("li", "", T.empty)]));
@@ -187,9 +223,12 @@ function onChange() {
   const P = phones.get("parent"), fresh = P.chat.draw();
   if (fresh > 0) {
     if (P.now !== "chat" || P.mini) P.badge.chat.textContent = String((Number(P.badge.chat.textContent) || 0) + fresh);
-    if (from?.phone.id !== "parent") { P.device.classList.add("hit"); setTimeout(() => P.device.classList.remove("hit"), 1600); }
+    if (shown(P) && from?.phone.id !== "parent") { P.device.classList.add("hit"); setTimeout(() => P.device.classList.remove("hit"), 1600); }
   }
-  drawLog();
+  // событие случилось в одном боте — у остальных, кто сейчас не открыт, в списке растёт счётчик
+  const news = world.state.log.filter((x) => x.id > logged).length; logged = world.state.log[0]?.id || logged;
+  if (news > 0) for (const X of phones.values()) if (!shown(X) && X.p !== from?.phone) X.fresh += news;
+  drawLog(); drawChats();
 }
 
 function start(scenario) {
@@ -200,9 +239,11 @@ function start(scenario) {
     P.mini?.drop(); P.mini = null;
     for (const v of Object.values(P.views)) if (v instanceof Screen && v.frame) v.load();
     for (const b of Object.values(P.badge)) b.textContent = "";
+    P.fresh = 0;
     if (P.chat) { P.chat.reset(); P.chat.draw(); }
   }
-  drawLog();
+  logged = 0;
+  drawLog(); drawChats();
 }
 
 // ---------- кнопки сверху ----------
@@ -217,6 +258,7 @@ function segment(label, options, value, pick) {
 const again = el("div", "set");
 again.append(el("span", "", T.again), btn("btn", T.after, () => { start("after"); toast(T.restarted); }), btn("btn", T.before, () => { start("before"); toast(T.restarted); }));
 $("bar").append(
+  Object.assign(segment(T.view, [["tg", T.tg], ["side", T.side]], view, (v) => { view = v; if (!opened) opened = "parent"; layout(); }), { id: "viewSet" }),
   segment(T.answer, [["3", "⭐⭐⭐", "3 ⭐"], ["2", "⭐⭐", "2 ⭐"], ["1", "⭐", "1 ⭐"], ["0", T.wrong], ["x", T.deaf]], choice, (v) => { choice = v; world.setChoice(v); }),
   segment(T.voice, [["demo", T.demo], ["mine", T.mine]], "demo", (v) => { ownMic = v === "mine"; }),
   again,
@@ -224,5 +266,6 @@ $("bar").append(
 );
 $("logTitle").textContent = T.log;
 world = createWorld("after"); world.setChoice(choice); world.onChange(onChange);
+$("chatsTitle").textContent = T.chats;
 PHONES.forEach(buildPhone);
-drawLog();
+drawLog(); layout();
