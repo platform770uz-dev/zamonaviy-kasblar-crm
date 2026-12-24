@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.112.3";
-import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-53";
+import { translateTree, restoreTree, startUzObserver, uzText } from "./uz-phrases.js?v=polish-54";
 
 const config = window.SUPABASE_CONFIG || {};
 const db = createClient(config.url, config.publishableKey, {
@@ -135,7 +135,7 @@ function statusPill(status) {
 // После обновления страницы (F5) возвращаем открытый раздел: запоминаем его в браузере.
 const viewMemoryKey = "crm.lastView.v1";
 const viewMemory = { ready: false };
-const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access", "b2b", "test"]);
+const rememberablePages = new Set(["bloggers", "hr", "shows", "autopilot", "dashboard", "script", "access", "b2b", "test", "videos"]);
 // ---------- Доступ по разделам (вход через Google, с 2026-11-30) ----------
 // state.access — ответ crm_access_me: owner — владелец (всё); legacy — прежний вход по PIN или ссылке из бота
 // (как было до разделов); иначе Google-сотрудник: status approved и разделы sections, которые отметил владелец.
@@ -149,6 +149,7 @@ function canPage(page) {
   if (page === "dashboard") return state.manager || (isGoogleStaff() && canSection("dashboard"));
   if (page === "hr") return state.manager || (isGoogleStaff() && canSection("vacancies"));
   if (page === "script") return canSection("script");
+  if (page === "videos") return state.manager || (isGoogleStaff() && canSection("students"));
   if (page === "bloggers" || page === "shows" || page === "autopilot") return canSection("archive");
   if (page === "access" || page === "b2b" || page === "test") return Boolean(state.access?.owner);
   return true;
@@ -231,6 +232,7 @@ function setPage(page) {
   if (page === "b2b") renderB2bPage(false);
   else document.body.classList.remove("b2b-max");
   if (page === "test") renderTestPage(false);
+  if (page === "videos") renderVideosPage();
 }
 function showLogin(message, error) {
   $("sidebar").classList.add("hidden");
@@ -3982,6 +3984,118 @@ $("accessWaitLogout").onclick = async () => {
   hideAccessWait();
   showLogin("Вы вышли из CRM.", false);
 };
+// ---------- Раздел «Видеоуроки» (с 2026-12-24): кто посмотрел урок в @SuperIntellektBot и как сдал тест ----------
+// Данные — crm_video_report() (таблица sik_video_results, пишет sik-lite). «Нет результата» — не «не смотрел»: то, что
+// ребёнок сделал до 2026-12-24, лежит на телефоне и приходит, когда семья снова откроет приложение.
+const videoLessonTitles = { 1: "Kurs bilan tanishuv", 2: "Men kimman va nima qilaman", 3: "Mahsulotim va xaridorim" };
+const videoState = { data: null, lesson: 0, filter: "all" };
+function videoResult(row, lesson, pass) {
+  const r = row.r?.[lesson];
+  if (row.unlinked) return { key: "none", text: "Родитель ещё не в боте" };
+  if (!r) return { key: "none", text: "Нет результата" };
+  const when = r.best_at || r.last_at || r.watched_at;
+  const note = when ? callbackTimeText(when) : "раньше, дата неизвестна";
+  if (r.best_pct === null || r.best_pct === undefined) return { key: "watched", text: "Посмотрели, теста нет", note, r };
+  return { key: r.best_pct >= pass ? "passed" : "failed", text: r.best_pct >= pass ? "Сдано" : "Не сдано", pct: r.best_pct, note, r };
+}
+async function renderVideosPage() {
+  const page = $("videosPage");
+  if (!videoState.data) { page.textContent = ""; page.append(videosHead(), dashboardEl("div", "loading-row", "Загрузка…")); }
+  const result = await db.rpc("crm_video_report");
+  if (result.error || !result.data?.ok) {
+    page.textContent = "";
+    page.append(videosHead(), dashboardEl("div", "message error", "Не удалось загрузить результаты. Обновите страницу."));
+    return;
+  }
+  videoState.data = result.data;
+  drawVideosPage();
+}
+function videosHead() {
+  const head = dashboardEl("div", "page-heading"), copy = dashboardEl("div"), actions = dashboardEl("div", "b2b-actions");
+  copy.append(dashboardEl("p", "eyebrow", "SUPER AYIQ"), dashboardEl("h1", "", "Видеоуроки"), dashboardEl("p", "subtle", "Кто посмотрел урок в @SuperIntellektBot и на сколько процентов сдал тест. Сдано — от 80%."));
+  const reload = dashboardEl("button", "button secondary", "Обновить");
+  reload.type = "button";
+  reload.onclick = async () => { reload.disabled = true; await renderVideosPage(); };
+  actions.appendChild(reload);
+  head.append(copy, actions);
+  return head;
+}
+function drawVideosPage() {
+  const page = $("videosPage"), data = videoState.data, pass = Number(data.pass) || 80, lessons = data.lessons || [1];
+  if (!lessons.includes(videoState.lesson)) videoState.lesson = lessons[lessons.length - 1];
+  const lesson = videoState.lesson;
+  const chip = (text, active, onclick, count) => {
+    const node = dashboardEl("button", "money-filter" + (active ? " is-active" : ""));
+    node.type = "button"; node.setAttribute("aria-pressed", String(active));
+    node.append(dashboardEl("span", "", text));
+    if (count !== undefined) node.append(" ", dashboardEl("b", "", String(count)));
+    node.onclick = onclick;
+    return node;
+  };
+  const kids = (data.kids || []).map((row) => ({ ...row, course: row.status === "student" }));
+  const pupils = kids.filter((row) => row.course).concat((data.unlinked || []).map((row) => ({ ...row, unlinked: true })));
+  const groups = [["Ученики курса", pupils], ["Новые и пробные", kids.filter((row) => !row.course)], ["Без ребёнка в базе", data.guests || []]];
+  groups.forEach(([, rows]) => rows.forEach((row) => { row.res = videoResult(row, lesson, pass); }));
+  const children = groups[0][1].concat(groups[1][1]), count = (...keys) => children.filter((row) => keys.includes(row.res.key)).length;
+
+  page.textContent = "";
+  page.appendChild(videosHead());
+  const picker = dashboardEl("div", "money-filters video-lessons");
+  if (lessons.length > 1) lessons.forEach((n) => picker.appendChild(chip(n + "-dars" + (videoLessonTitles[n] ? ". " + videoLessonTitles[n] : ""), n === lesson, () => { videoState.lesson = n; drawVideosPage(); })));
+  else picker.appendChild(dashboardEl("b", "video-lesson", lesson + "-dars" + (videoLessonTitles[lesson] ? ". " + videoLessonTitles[lesson] : "")));
+  const tiles = dashboardEl("div", "dash-tiles");
+  tiles.append(
+    dashboardTile("Посмотрели", count("passed", "failed", "watched") + " / " + children.length, "Все дети в базе"),
+    dashboardTile("Сдали тест", String(count("passed")), "От 80% правильных ответов", "good"),
+    dashboardTile("Нет результата", String(count("none")), "Ещё не смотрели или давно не открывали приложение"),
+  );
+  const filters = dashboardEl("div", "money-filters");
+  [["all", "Все"], ["passed", "Сдали"], ["failed", "Не сдали"], ["watched", "Без теста"], ["none", "Нет результата"]].forEach(([key, text]) =>
+    filters.appendChild(chip(text, videoState.filter === key, () => { videoState.filter = key; drawVideosPage(); }, key === "all" ? children.length : count(key))));
+  page.append(picker, tiles, dashboardEl("p", "video-note", "Раньше результаты хранились только на телефонах. Они придут сюда, когда семья откроет обновлённое приложение."), filters);
+  let shown = 0;
+  for (const [title, rows] of groups) {
+    const list = rows.filter((row) => videoState.filter === "all" || row.res.key === videoState.filter)
+      .sort((a, b) => ["passed", "failed", "watched", "none"].indexOf(a.res.key) - ["passed", "failed", "watched", "none"].indexOf(b.res.key) || Number(Boolean(a.unlinked)) - Number(Boolean(b.unlinked)) || (b.res.pct || 0) - (a.res.pct || 0));
+    if (!list.length) continue;
+    shown += list.length;
+    const box = dashboardEl("section", "video-group"), h = dashboardEl("h3");
+    h.append(dashboardEl("span", "", title), " ", dashboardEl("small", "", String(list.length)));
+    box.appendChild(h);
+    if (title === "Без ребёнка в базе") box.appendChild(dashboardEl("p", "subtle", "Урок открывали с этих аккаунтов Telegram, но чей это ребёнок, база не знает."));
+    list.forEach((row) => box.appendChild(videoRow(row)));
+    page.appendChild(box);
+  }
+  if (!shown) page.appendChild(dashboardEl("p", "subtle", "Здесь пока никого нет."));
+}
+function videoAgeText(age) {
+  const n = Number(age), last = n % 10;
+  return n + (n > 10 && n < 15 ? " лет" : last === 1 ? " год" : last > 1 && last < 5 ? " года" : " лет");
+}
+function videoRow(row) {
+  const node = dashboardEl("div", "video-row"), who = dashboardEl("div", "video-who"), side = dashboardEl("div", "video-side"), res = row.res;
+  const name = dashboardEl("b", "", row.name || "—");
+  who.appendChild(name);
+  const small = dashboardEl("small");
+  const parts = [row.age ? dashboardEl("span", "", videoAgeText(row.age)) : null, row.group ? dashboardEl("span", "", row.group) : null,
+    row.parent ? dashboardEl("span", "", row.parent) : null, row.username ? dashboardEl("span", "", "@" + row.username) : null,
+    row.staff ? dashboardEl("span", "", "Сотрудник") : null, row.several ? dashboardEl("span", "", "у родителя несколько детей") : null].filter(Boolean);
+  if (row.phone) { const link = dashboardEl("a", "", row.phone); link.href = phoneHref(row.phone); parts.push(link); }
+  parts.forEach((part, i) => { if (i) small.append(" · "); small.appendChild(part); });
+  who.appendChild(small);
+  const badge = dashboardEl("span", "video-badge is-" + res.key);
+  badge.appendChild(dashboardEl("span", "", res.text));
+  if (res.pct !== undefined) badge.append(" ", dashboardEl("b", "", res.pct + "%"));
+  side.appendChild(badge);
+  if (res.r) {
+    const when = dashboardEl("small");
+    when.appendChild(dashboardEl("span", "", res.note));
+    if (Number(res.r.tries) > 1) when.append(" · ", dashboardEl("span", "", "попыток"), ": " + res.r.tries);
+    side.appendChild(when);
+  }
+  node.append(who, side);
+  return node;
+}
 // ---------- Раздел «Доступ» (только владелец) ----------
 const accessSections = [
   ["leads", "Лиды и ученики"], ["script", "Скрипт"], ["dashboard", "Дашборд"], ["money", "Поступления"],

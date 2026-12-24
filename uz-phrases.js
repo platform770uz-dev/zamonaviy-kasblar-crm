@@ -2,6 +2,18 @@
 // Перевод применяется только к отображаемому тексту (текстовые узлы и атрибуты placeholder, aria-label, title);
 // данные в базе и логика кода не меняются.
 export const uzPhrases = {
+  // Раздел «Видеоуроки» (2026-12-24)
+  "Сотрудник": "Xodim",
+  "Видеоуроки": "Video darslar", "Кто посмотрел видеоурок в боте и на сколько процентов сдал тест": "Botdagi video darsni kim ko‘rgan va testdan necha foiz olgan",
+  "Кто посмотрел урок в @SuperIntellektBot и на сколько процентов сдал тест. Сдано — от 80%.": "@SuperIntellektBot’dagi darsni kim ko‘rgan va testdan necha foiz olgan. 80% dan boshlab topshirilgan hisoblanadi.",
+  "Посмотрели": "Ko‘rganlar", "Все дети в базе": "Bazadagi barcha bolalar", "Сдали тест": "Testni topshirganlar", "От 80% правильных ответов": "To‘g‘ri javoblar 80% va undan ko‘p",
+  "Нет результата": "Natija yo‘q", "Ещё не смотрели или давно не открывали приложение": "Hali ko‘rmagan yoki ilovani anchadan beri ochmagan",
+  "Сдали": "Topshirgan", "Не сдали": "Topshirmagan", "Без теста": "Testsiz", "Сдано": "Topshirdi", "Не сдано": "Topshirmadi", "Посмотрели, теста нет": "Ko‘rgan, test yo‘q",
+  "Родитель ещё не в боте": "Ota-ona hali botda emas", "раньше, дата неизвестна": "avvalroq, sanasi noma’lum", "попыток": "urinishlar",
+  "Раньше результаты хранились только на телефонах. Они придут сюда, когда семья откроет обновлённое приложение.": "Avval natijalar faqat telefonlarda saqlangan. Oila yangilangan ilovani ochganda ular shu yerda ko‘rinadi.",
+  "Ученики курса": "Kurs o‘quvchilari", "Новые и пробные": "Yangi va sinovdagilar", "Без ребёнка в базе": "Bazada bolasi yo‘q",
+  "Урок открывали с этих аккаунтов Telegram, но чей это ребёнок, база не знает.": "Dars shu Telegram akkauntlardan ochilgan, lekin qaysi bola ekani bazada yo‘q.",
+  "у родителя несколько детей": "ota-onaning bir nechta farzandi bor", "Не удалось загрузить результаты. Обновите страницу.": "Natijalar yuklanmadi. Sahifani yangilang.", "Здесь пока никого нет.": "Hozircha hech kim yo‘q.",
   // Поступления на дашборде (2026-11-30)
   "Поступления": "Tushumlar", "CRM, бот, Payme и квитанции — без двойного счёта.": "CRM, bot, Payme va kvitansiyalar — ikki marta hisoblanmaydi.",
   "Прошлый месяц": "O‘tgan oy", "Следующий месяц": "Keyingi oy", "Поступило за месяц": "Oy davomida tushgan",
@@ -519,6 +531,7 @@ export const uzPatterns = [
   [/^Сегодня консультация · (.+)$/, "Bugun konsultatsiya · $1"],
   [/^Приход не отмечен · (.+)$/, "Kelgani belgilanmagan · $1"],
   [/^Квитанция №(\d+) выписана$/, "Kvitansiya №$1 yozildi"],
+  [/^(\d+) (?:год|года|лет)$/, "$1 yosh"],
   [/^Квитанция №(\d+)$/, "Kvitansiya №$1"],
 ];
 
