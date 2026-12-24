@@ -4034,7 +4034,7 @@ function drawVideosPage() {
   };
   const kids = (data.kids || []).map((row) => ({ ...row, course: row.status === "student" }));
   const pupils = kids.filter((row) => row.course).concat((data.unlinked || []).map((row) => ({ ...row, unlinked: true })));
-  const groups = [["Ученики курса", pupils], ["Новые и пробные", kids.filter((row) => !row.course)], ["Без ребёнка в базе", data.guests || []]];
+  const groups = [["Ученики курса", pupils], ["Новые и пробные", kids.filter((row) => !row.course)], ["Без ребёнка в базе", (data.guests || []).filter((row) => row.r?.[lesson])]];
   groups.forEach(([, rows]) => rows.forEach((row) => { row.res = videoResult(row, lesson, pass); }));
   const children = groups[0][1].concat(groups[1][1]), count = (...keys) => children.filter((row) => keys.includes(row.res.key)).length;
 
