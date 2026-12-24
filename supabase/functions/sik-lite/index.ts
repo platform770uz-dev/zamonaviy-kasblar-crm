@@ -1745,6 +1745,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     rating: () => apiRating(user!, body),
     bear_name: () => apiBearName(user!, body),
     want_main: () => apiWantMain(user!, body),
+    video: () => apiVideo(user!, body),
     lessons: async () => { need("owner", "admin", "teacher"); return await apiLessons(); },
     lesson: async () => { need("owner", "admin", "teacher"); return await apiLesson(body); },
     attend: async () => { need("owner", "admin", "teacher"); return await apiAttend(user!, body); },
@@ -2126,6 +2127,25 @@ async function ownChild(user: Row, id: unknown): Promise<Row> {
   const c = await childById(String(id ?? ""));
   if (!c || Number(c.parent_id) !== Number(user.id)) throw new HttpError(404, "child");
   return c;
+}
+// The video lessons («Darslik»): the Mini App reports a finished film ('watch'), a finished test ('test') and, once after
+// opening, what the phone remembers from before ('sync'). Nothing is given for it (no points); the CRM section
+// «Видеоуроки» shows it. A child who is not this parent's is skipped; no child = the app had none then.
+async function apiVideo(user: Row, body: Row) {
+  const items = Array.isArray(body.items) ? body.items.slice(0, 60) : [];
+  const own = new Set((await childrenOf(user.id)).map((c) => String(c.id)));
+  let saved = 0;
+  for (const it of items) {
+    const lesson = intIn(it?.n, 1, 200), kind = String(it?.k ?? ""), pct = intIn(it?.pct, 0, 100);
+    const child = it?.c ? String(it.c) : null;
+    if (!lesson || !["watch", "test", "sync"].includes(kind) || (kind === "test" && pct === null) || (child && !own.has(child))) continue;
+    const out = dryOut();
+    if (out) { out.push({ method: "video", telegram_id: user.id, child, lesson, kind, pct }); continue; }
+    const { error } = await db.rpc("sik_video_put", { p_tg: user.id, p_child: child, p_lesson: lesson, p_kind: kind, p_pct: pct, p_name: user.name || null, p_username: user.username });
+    if (error) throw new Error(`video ${error.code}`);
+    saved++;
+  }
+  return { saved };
 }
 async function apiHistory(user: Row, body: Row) {
   const c = await ownChild(user, body.child);
