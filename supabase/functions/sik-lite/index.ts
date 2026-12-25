@@ -79,6 +79,8 @@ type Settings = {
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string } | null; // the first month's price for new families until a date (obuna_settings)
+  start: { som: number; days: number; free: boolean } | null; // «Onlayn oy»: what a new family is offered at once (obuna_settings.start_som)
+  operator: string; // the Telegram username behind «O‘z vaqtim»
   referral: { inviter_coins: number; friend_discount: number };
   bot: { username?: string; name?: string };
 };
@@ -219,7 +221,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -228,6 +230,8 @@ async function settings(): Promise<Settings> {
     prices: { price: Number(m.prices?.price) || 99000, course_price: Number(m.prices?.course_price) || 600000 },
     discounts: Array.isArray(m.discounts) ? m.discounts : [],
     first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: String(ob.first_until) } : null,
+    start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
+    operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
     referral: { inviter_coins: Number(m.referral?.inviter_coins ?? 500), friend_discount: Number(m.referral?.friend_discount ?? 20000) },
     bot: m.bot && typeof m.bot === "object" ? m.bot : {},
   };
@@ -326,7 +330,11 @@ async function apiObunaOrder(user: Row, body: Row) {
 }
 async function apiObunaState(user: Row, body: Row) {
   const c = await ownChild(user, body.child, true);
-  return { obuna: (await obunaStates([c.id]))[c.id] ?? null };
+  const st = (await obunaStates([c.id]))[c.id] ?? null;
+  // a paid online month: the child is on a trial, outside the rules above, and the window waits for this answer
+  const { data: now } = st?.phase === "off" ? await db.from("sik_children").select("status,online_until").eq("id", c.id).maybeSingle() : { data: null };
+  if (now?.status === "trial" && now.online_until && Date.parse(now.online_until) > Date.now()) return { obuna: { phase: "paid", open: true, until: now.online_until, start: true } };
+  return { obuna: st };
 }
 // Staff: who is paid up to when.
 async function apiObunaList() {
@@ -501,6 +509,7 @@ async function childView(c: Row, s: Settings, now = Date.now(), obuna?: Row) {
   const discount = Math.min(Math.max(0, coins) * COIN_SOM, Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100));
   return {
     id: c.id, name: c.name, age: c.age, bear: c.bear_name, status: c.status, open: childOpen(c, now) && !obunaClosed(obuna), obuna: obuna ?? null, access_until: c.access_until,
+    online_until: c.status === "trial" ? c.online_until ?? null : null,
     points, level, level_name: LEVEL_NAMES[level - 1], next: LEVELS[level] ?? null, prev: LEVELS[level - 1],
     streak, dz_today: dzToday ? { stars: dzToday.stars, points: dzToday.points } : null,
     month_points: period, b2b_points: B2B_POINTS,
@@ -580,17 +589,19 @@ async function creditEnd(until: number): Promise<string> {
   const { first } = await settings();
   return iso(first && Date.parse(first.until) > Date.now() ? Math.max(until, Date.parse(first.until)) : until);
 }
+// The end of what a paid trial lesson opens; a paid online month (sik_children.online_until) is longer and stays whole.
+const accessEnd = (until: number, c: Row | null) => Math.max(until, c?.online_until ? Date.parse(c.online_until) || 0 : 0);
 // A booking became paid: Lite opens for its child until the lesson end + 48 h, and a friend's invitation pays off.
 // The price paid for it stays on the family's so'm balance until then and pays for the first month, or for the trial.
 async function bookingPaid(b: Row, l: Row | null, by: number | null, amount: number | null = null, paymentId: string | null = null) {
   const until = l ? lessonEnd(l) + AFTER_MS : Date.now() + AFTER_MS;
+  const child = b.child_id ? await childById(b.child_id) : null;
   const patch = {
-    status: "paid", paid_at: new Date().toISOString(), confirmed_by: by, access_until: iso(until), credit_until: await creditEnd(until), updated_at: new Date().toISOString(),
+    status: "paid", paid_at: new Date().toISOString(), confirmed_by: by, access_until: iso(accessEnd(until, child)), credit_until: await creditEnd(until), updated_at: new Date().toISOString(),
     ...(amount ? { paid_amount: amount } : {}), ...(paymentId ? { payment_id: paymentId } : {}),
   };
   await db.from("sik_bookings").update(patch).eq("id", b.id);
   Object.assign(b, patch);
-  const child = b.child_id ? await childById(b.child_id) : null;
   if (child) await openTrial(child, until);
   await rewardReferral(b.parent_id);
 }
@@ -784,6 +795,8 @@ async function rewardReferral(inviteeId: number) {
   await send(r.inviter, `🎁 Do‘stingiz to‘lov qildi — <b>${esc(target.name)}</b> hamyoniga <b>+${s.referral.inviter_coins} tanga</b> (${sum(s.referral.inviter_coins * COIN_SOM)} so‘m)!`, inline([[app("🐻 Hamyonni ochish", "#wallet")]]));
   await notice(r.inviter, "coins", `+${s.referral.inviter_coins} tanga`, `Do‘st taklifi: ${target.name} hamyoniga`, {}, target.id);
 }
+// The online month for this parent (the same rule as SQL obuna_start_plan).
+const startPrice = (p: Row | null, s: Settings) => Math.max(1000, (s.start?.som ?? 0) - (p?.referred_by ? s.referral.friend_discount : 0));
 async function priceFor(p: Row, s: Settings) {
   return Math.max(0, s.prices.price - (p.referred_by ? s.referral.friend_discount : 0));
 }
@@ -913,6 +926,17 @@ async function resumeOrMenu(p: Row) {
 async function welcome(p: Row) {
   const s = await settings();
   const price = await priceFor(p, s);
+  if (s.start && p.source !== "kv") return await send(p.telegram_id, [
+    "Assalomu alaykum! 👋",
+    `<b>Super Ayiq</b>: ${s.start.days} kun onlayn mashq va markazda 1 ta demo dars — <b>${sum(startPrice(p, s))} so‘m</b>.`,
+    "",
+    "🎬 Video darslar va testlar",
+    "🎙 Tez aytishlar, ustoz ovozi bilan",
+    "🧩 Bolalar uchun IQ test",
+    "🏫 Demo dars: shanba yoki yakshanba, 15:30",
+    "",
+    "To‘lov Payme orqali: ilova, QR kod yoki karta. To‘lovdan keyin hammasi shu zahoti ochiladi 👇",
+  ].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")], [cb("🔢 Menda kod bor", "CODE")]]));
   const text = [
     "Assalomu alaykum! 👋",
     "<b>Super Intellekt Kids</b> — farzandingiz uchun bloging, matematika va tez aytish.",
@@ -1366,8 +1390,8 @@ async function moveBooking(b: Row, lesson: Row) {
   const patch: Row = { lesson_id: lesson.id, updated_at: new Date().toISOString() };
   if (b.status === "paid") {
     const until = lessonEnd(lesson) + AFTER_MS;
-    Object.assign(patch, { reschedules: (b.reschedules ?? 0) + 1, access_until: iso(until), credit_until: await creditEnd(until) });
     const child = b.child_id ? await childById(b.child_id) : null;
+    Object.assign(patch, { reschedules: (b.reschedules ?? 0) + 1, access_until: iso(accessEnd(until, child)), credit_until: await creditEnd(until) });
     if (child) await openTrial(child, until);
   }
   await db.from("sik_bookings").update(patch).eq("id", b.id);
@@ -1731,6 +1755,23 @@ async function tick() {
       }
     }
   }
+  // An online month has just been paid: the bot says so too (the parent may still be in Payme) and leads to the demo
+  // lesson; the operators hear of the new family once.
+  if (s.start) {
+    const { data: online } = await db.from("sik_children").select("*").eq("status", "trial").gt("online_until", iso(now)).gt("updated_at", iso(now - DAY)).limit(100);
+    for (const c of online ?? []) {
+      if (!(await claimChild(c.id, "online_hi"))) continue;
+      const p = await parent(c.parent_id);
+      if (!p) continue;
+      out.online = (out.online ?? 0) + 1;
+      const day = !(await liveBookingOf(c.id));
+      await crmProspect(p, day ? "Onlayn oy to‘langan — demo kunini tanlamagan" : "Onlayn oy to‘langan");
+      await toOperators(`sik-online:${c.id}`, p, `⭐ SIK: onlayn oyni to‘ladi — demo darsga yozing · ${c.name}, ${c.age} yosh`);
+      await send(c.parent_id, [`🎉 <b>To‘lov qabul qilindi!</b>`, `🐻 ${esc(c.name)}: Super Ayiq ${fmtDay(iso(Date.parse(c.online_until) - 1000))} kuni oxirigacha ochiq.`,
+        ...(day ? ["", "🏫 1 ta demo dars ham sizniki: shanba yoki yakshanba, 15:30. Kunni ilovada tanlang yoki o‘z vaqtingizni operatorga yozing."] : [])].join("\n"),
+        inline([[app("🐻 Super Ayiq’ni ochish")], ...(day ? [[app("📅 Demo dars kuni", "#book")]] : [])]));
+    }
+  }
   // Super Ayiq opened by a payment before a lesson day falls asleep after 48 hours: the parent is asked for the day,
   // which the same money pays.
   const { data: slept } = await db.from("sik_children").select("*").eq("status", "trial").lt("access_until", iso(now)).gt("access_until", iso(now - DAY)).limit(100);
@@ -1933,6 +1974,8 @@ async function apiState(user: Row, role: string | null) {
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
     card: s.card, price: p ? await priceFor(p, s) : s.prices.price,
+    // «Onlayn oy»: what a parent without a child here sees at once (staff and the parents who came for receipts do not)
+    start: s.start && !role && !kids.length && p?.source !== "kv" ? { ...s.start, som: startPrice(p, s) } : null, start_free: !!s.start?.free, operator: s.operator || null,
     center: s.center, prices: s.prices, bot: s.bot.username ?? null, levels: LEVELS, level_names: LEVEL_NAMES,
     coin_som: COIN_SOM, discount_max_pct: DISCOUNT_MAX_PCT, month_cap: Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100),
     now: iso(now), today: tday(now),
@@ -2539,8 +2582,8 @@ async function lessonMoved(l: Row) {
   const until = lessonEnd(l) + AFTER_MS;
   for (const b of bs ?? []) {
     if (PAID.includes(b.status)) {
-      await db.from("sik_bookings").update({ access_until: iso(until), credit_until: await creditEnd(until), updated_at: new Date().toISOString() }).eq("id", b.id);
       const child = b.child_id ? await childById(b.child_id) : null;
+      await db.from("sik_bookings").update({ access_until: iso(accessEnd(until, child)), credit_until: await creditEnd(until), updated_at: new Date().toISOString() }).eq("id", b.id);
       if (child) await openTrial(child, until);
     }
     await db.from("sik_sent").delete().eq("booking_id", b.id).in("kind", ["r24", "r2"]);
