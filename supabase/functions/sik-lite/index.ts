@@ -290,6 +290,9 @@ async function obunaStates(children: string[], legacy: string[] = []): Promise<R
   return data ?? {};
 }
 const obunaClosed = (st: Row | undefined) => st?.open === false;
+// Said to a family whose child has just become a student: open now, or open once the month is paid.
+const studentLine = async (id: string | null | undefined) => (id && obunaClosed((await obunaStates([id]))[id])
+  ? "Oy uchun to‘lov qilingach, Super Ayiq va Tez aytish ochiladi: to‘lov oynasi ilovada." : "Super Ayiq ochiq: har kuni 1 ta tez aytish (30 soniya).");
 // The Payme page of an order (the bank cards and the Payme app); the way back is the bot the family came from.
 async function obunaPay(child: string | null, legacy: string | null, plan: unknown, tgId: number, back: string) {
   const { data, error } = await db.rpc("obuna_order", { p_child: child, p_legacy: legacy, p_plan: String(plan ?? ""), p_tg: tgId });
@@ -322,7 +325,7 @@ async function apiObunaState(user: Row, body: Row) {
 }
 // Staff: who is paid up to when.
 async function apiObunaList() {
-  const [{ data, error }, { data: set }] = await Promise.all([db.rpc("obuna_list", {}), db.from("obuna_settings").select("enabled,free_until,plans,defer_days,operator").eq("id", 1).maybeSingle()]);
+  const [{ data, error }, { data: set }] = await Promise.all([db.rpc("obuna_list", {}), db.from("obuna_settings").select("enabled,free_until,free_rule,plans,defer_days,operator").eq("id", 1).maybeSingle()]);
   if (error) throw new Error(`obuna list ${error.code}`);
   return { people: data ?? [], settings: set };
 }
@@ -951,7 +954,7 @@ async function gotPhone(p: Row, k: string) {
     await saveParent(p, { state: "done", state_data: {} });
     const pts = await totals(legacy.map((l: Row) => String(l.child_id)));
     const lines = legacy.map((l: Row) => `🐻 <b>${esc(l.name)}</b> — ${pts[String(l.child_id)]?.points ?? 0} ball`);
-    return await send(p.telegram_id, ["🎉 Farzandingiz Tez aytishdagi natijalari bilan shu yerda:", ...lines, "", "Super Ayiq doim ochiq: har kuni 1 ta tez aytish — ayiqcha o‘sadi."].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
+    return await send(p.telegram_id, ["🎉 Farzandingiz Tez aytishdagi natijalari bilan shu yerda:", ...lines, "", await studentLine(String(legacy[0].child_id))].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
   }
   return p.parent_name ? await askChild(p) : await askParentName(p);
 }
@@ -1456,7 +1459,7 @@ async function teacherInviteTaken(p: Row, inv: Row, kids: Row[]) {
   const who = t?.name ? `ustoz ${t.name}` : t?.username ? `ustoz @${t.username}` : "ustozingiz";
   const lines = [`✅ Xush kelibsiz, ${esc(parentName(p))}!`, `<b>${kids.map((c) => esc(c.name)).join(", ")}</b> — ${esc(who)} o‘quvchisi, Super Intellekt Kids oilasida 🎉`];
   if (brought) lines.push(`⭐ Tez aytishdagi natijalari saqlandi: <b>${brought} ball</b>.`);
-  lines.push("", "🐻 Super Ayiq doim ochiq: har kuni 1 ta tez aytish (30 soniya) — ayiqcha o‘sadi, ball yig‘iladi.");
+  lines.push("", `🐻 ${await studentLine(kids[0]?.id)}`);
   return await send(p.telegram_id, lines.join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
 }
 // The children of the old Tez aytish platform that came to this parent with their results (sik_legacy_students).
@@ -1891,7 +1894,7 @@ async function apiState(user: Row, role: string | null) {
   const now = Date.now();
   const kids = p ? await childrenOf(user.id) : [];
   const children = [];
-  const paid = await obunaStates(kids.filter((c) => c.status === "student").map((c) => c.id));
+  const paid = await obunaStates(kids.filter((c) => c.status === "student" || c.status === "new").map((c) => c.id)); // new: the window for who has only signed up
   for (const c of kids) children.push(await childView(c, s, now, paid[c.id]));
   const bookings = p ? (await parentBookings(user.id)).map((b) => ({
     code: b.code, child: b.child_name, child_id: b.child_id, status: b.status, hold_until: b.hold_until, access_until: b.access_until,
@@ -2384,8 +2387,9 @@ async function apiConvert(body: Row) {
   const p = await parentOf(b.parent_id);
   if (p) {
     await crmBooking(b, p, b.lesson);
-    await send(p.telegram_id, `🎉 <b>${esc(b.child_name)}</b> — endi Super Intellekt Kids o‘quvchisi! Super Ayiq doim ochiq, ballar va tangalar saqlanadi.`, inline([[app("🐻 Super Ayiq")]]));
-    await notice(p.telegram_id, "student", `${b.child_name} — o‘quvchi!`, "Super Ayiq doim ochiq, ballar va tangalar saqlanadi.", {}, b.child_id ?? null);
+    const line = await studentLine(b.child_id);
+    await send(p.telegram_id, `🎉 <b>${esc(b.child_name)}</b> — endi Super Intellekt Kids o‘quvchisi! ${line} Ballar va tangalar saqlanadi.`, inline([[app("🐻 Super Ayiq")]]));
+    await notice(p.telegram_id, "student", `${b.child_name} — o‘quvchi!`, `${line} Ballar va tangalar saqlanadi.`, {}, b.child_id ?? null);
   }
   return { status: "converted" };
 }
