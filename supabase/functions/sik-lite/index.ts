@@ -78,7 +78,7 @@ type Settings = {
   center: { address: string; landmark: string; map_url: string };
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
-  first: { som: number; until: string } | null; // the first month's price for new families until a date (obuna_settings)
+  first: { som: number; until: string | null } | null; // the first month's price for new families; until null = no last day (obuna_settings)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
   start: { som: number; days: number; free: boolean } | null; // «Onlayn oy»: what a new family is offered at once (obuna_settings.start_som)
   operator: string; // the Telegram username behind «O‘z vaqtim»
@@ -230,7 +230,7 @@ async function settings(): Promise<Settings> {
     center: { address: String(m.center?.address ?? ""), landmark: String(m.center?.landmark ?? ""), map_url: String(m.center?.map_url ?? "") },
     prices: { price: Number(m.prices?.price) || 99000, course_price: Number(m.prices?.course_price) || 600000 },
     discounts: Array.isArray(m.discounts) ? m.discounts : [],
-    first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: String(ob.first_until) } : null,
+    first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null } : null, // until null: no last day, until the owner ends it
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
@@ -593,10 +593,12 @@ async function claimChild(id: string, kind: string) {
   return !error;
 }
 // How long the trial's money counts toward the first month: 48 hours after the lesson, and while the lower first month
-// of obuna_settings runs (owner, 2026-12-25: 201 000 until December 31), until its end.
+// of obuna_settings runs (owner, 2026-12-25: 201 000 instead of 381 000), until its end.
+// The first month's price runs without a last day: the 99 000 then counts at any time, not only for 48 hours.
+const noLastDay = (s: Settings) => !!s.first && !s.first.until;
 async function creditEnd(until: number): Promise<string> {
   const { first } = await settings();
-  return iso(first && Date.parse(first.until) > Date.now() ? Math.max(until, Date.parse(first.until)) : until);
+  return iso(first?.until && Date.parse(first.until) > Date.now() ? Math.max(until, Date.parse(first.until)) : until);
 }
 // The end of what a paid trial lesson opens; a paid online month (sik_children.online_until) is longer and stays whole.
 const accessEnd = (until: number, c: Row | null) => Math.max(until, c?.online_until ? Date.parse(c.online_until) || 0 : 0);
@@ -699,25 +701,25 @@ async function balanceNews(p: Row, r: { paid: Row[]; opened: Row[]; lessons: Rec
 }
 
 // ---------- offer ----------
-// After a trial (b is a booking) the first month has the price of obuna_settings.first_som until its date (owner,
-// 2026-12-25: 300 000 until December 31, less the 99 000 paid); otherwise the course price with the season discount.
+// After a trial (b is a booking) the first month has the price of obuna_settings.first_som until its date, if it has one (owner,
+// 2026-12-25: 300 000, less the 99 000 paid, without a last day); otherwise the course price with the season discount.
 function offer(s: Settings, b: Row, now = Date.now()) {
-  const first = b.id && s.first && s.first.som < s.prices.course_price && Date.parse(s.first.until) > now ? s.first : null;
+  const first = b.id && s.first && s.first.som < s.prices.course_price && (!s.first.until || Date.parse(s.first.until) > now) ? s.first : null, open = !!first && !first.until;
   const d = first ? null : s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
   const after = first ? first.som : Math.round(s.prices.course_price * (100 - (d ? Math.max(0, Math.min(90, Number(d.pct) || 0)) : 0)) / 100);
   const pct = Math.round(100 - after * 100 / s.prices.course_price);
-  const creditOk = b.status !== "converted" && PAID.includes(b.status) && !!b.credit_until && Date.parse(b.credit_until) > now;
+  const creditOk = b.status !== "converted" && PAID.includes(b.status) && (open || (!!b.credit_until && Date.parse(b.credit_until) > now)); // without a last day the 99 000 counts at any time
   const credit = creditOk ? s.prices.price : 0;
-  const until = creditOk ? iso(Math.min(Date.parse(b.credit_until), first ? Date.parse(first.until) - 60000 : Infinity)) : null;
-  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first ? iso(Date.parse(first.until) - 60000) : null };
+  const until = creditOk && !open ? iso(Math.min(Date.parse(b.credit_until), first?.until ? Date.parse(first.until) - 60000 : Infinity)) : null;
+  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first?.until ? iso(Date.parse(first.until) - 60000) : null };
 }
 function offerText(o: ReturnType<typeof offer>) {
   const lines = ["🎁 <b>Asosiy kurs</b> — oyiga 8 dars (haftada 2 marta, 90 daqiqa):"];
   lines.push(o.pct ? `${sum(o.course)} → ${sum(o.after)} so‘m (−${o.pct}%${o.season ? `, «${esc(o.season)}» mavsumi` : ""})` : `${sum(o.course)} so‘m`);
   if (o.first && !o.until) lines.push(`⏳ Bu narx ${fmtShort(o.first)} gacha`);
-  if (o.credit && o.until) {
+  if (o.credit) {
     lines.push(`Sinov uchun to‘langan ${sum(o.credit)} so‘m hisobga olinadi → <b>1-oy ${sum(o.final)} so‘m</b>`);
-    lines.push(`⏳ Taklif ${fmtWhen(o.until)} gacha amal qiladi`);
+    if (o.until) lines.push(`⏳ Taklif ${fmtWhen(o.until)} gacha amal qiladi`);
   }
   return lines.join("\n");
 }
@@ -1679,7 +1681,7 @@ async function tick() {
       const p = await parent(b.parent_id);
       if (p) { out.offer0++; await send(p.telegram_id, `${b.status === "attended" ? `🙏 ${esc(b.child_name)} sinov darsiga kelgani uchun rahmat!` : "🙏 Sinov darsi uchun rahmat!"} Taassurotlaringiz qanday?\n\n${offerText(offer(s, b))}`, offerButtons); }
     }
-    const left = b.credit_until ? Date.parse(b.credit_until) - now : -1;
+    const left = b.credit_until && !noLastDay(s) ? Date.parse(b.credit_until) - now : -1; // no «12 hours left» while the price has no last day
     if (end <= now && left > 0 && left <= 12 * 3600_000 && await claim(b.id, "offer12")) {
       const p = await parent(b.parent_id);
       if (p) { out.offer12++; await send(p.telegram_id, `⏳ <b>${esc(b.child_name)}</b> uchun ${sum(s.prices.price)} so‘m chegirma 12 soatdan keyin tugaydi.\n\n${offerText(offer(s, b))}`, offerButtons); }
@@ -1724,7 +1726,7 @@ async function tick() {
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).is("want_main_at", null).lt("credit_until", iso(now)).gt("credit_until", iso(now - 2 * DAY)).limit(200),
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).not("want_main_at", "is", null).lt("credit_until", iso(now - 14 * DAY)).gt("credit_until", iso(now - 16 * DAY)).limit(200),
   ]);
-  const trials = [...(plain ?? []), ...(asked ?? [])];
+  const trials = noLastDay(s) ? [] : [...(plain ?? []), ...(asked ?? [])];
   for (let i = 0; i < trials.length; i += 100) {
     const part = trials.slice(i, i + 100);
     const { data: done } = await db.from("sik_money").select("ref").in("ref", part.map((b: Row) => `trial:${b.id}`));
@@ -2413,7 +2415,7 @@ async function apiAttend(user: Row, body: Row) {
   const p = await parentOf(b.parent_id);
   if (p) {
     await crmBooking(b, p, b.lesson);
-    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
+    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until && !noLastDay(await settings()) ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
     else if (await claim(b.id, "noshow")) {
       await send(p.telegram_id, `😔 <b>${esc(b.child_name)}</b> bugungi sinov darsida ko‘rinmadi.${b.access_until && Date.parse(b.access_until) > Date.now() ? ` Super Ayiq ${fmtWhen(b.access_until)} gacha ochiq.` : ""}\nOperatorimiz siz bilan bog‘lanadi.`);
       await notice(p.telegram_id, "lesson", "Darsda ko‘rinmadi", `${b.child_name}: bugungi sinov darsiga kelmadi. Operatorimiz bog‘lanadi.`, {}, b.child_id ?? null);
