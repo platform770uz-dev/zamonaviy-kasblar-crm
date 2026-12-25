@@ -13,6 +13,10 @@
 //   homework  { studentId } the tongue twisters to say at home now, with what the lesson gave each one and what the
 //             child has already said at home (the page checks them through tez-aytish-api /check with home: true)
 //   seen      { studentId, kg } this viewer has watched the figure grow to kg, so the animation is not repeated
+//   obuna     { studentId } whether the family has paid for the child (owner, 2026-12-25); with plan: 'oy' | 'yarim' also
+//             the Payme page for that payment. The rule and the payments live in project zamonaviy-kasblar and are asked
+//             through sik-lite (?obuna=1). A closed child answers 402 obuna_closed to a family everywhere else; the
+//             teacher and the owner are never stopped, and lessons in the class do not depend on it
 //   set       { studentId, figure?: 'm' | 'f', color? } how the figure looks
 //   group     { groupId } staff only: the mass and the title of every student of a group
 //   cron      pg_cron calls this through pg_net with the secret kept in tez_aytish_settings: { job: 'homework' } is
@@ -63,6 +67,8 @@ const ORIGINS = new Set(
 // globalThis.__TEZ_SELFTEST_SHA256 (the public repository keeps no hashes).
 const SELFTEST_SHA256 = [...(Array.isArray((globalThis as any).__TEZ_SELFTEST_SHA256) ? (globalThis as any).__TEZ_SELFTEST_SHA256 : []), Deno.env.get('TEZ_AYTISH_SELFTEST_SHA256') ?? '']
   .map((x: unknown) => String(x).trim().toLowerCase()).filter((x: string) => /^[0-9a-f]{64}$/.test(x));
+const LITE_BOT_TOKEN = (Deno.env.get('SIK_LITE_BOT_TOKEN') ?? '').trim();
+const OBUNA_URL = 'https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/sik-lite?obuna=1';
 const TRAINER_URL = 'https://platform770uz-dev.github.io/yba-public-miniapp/tez-aytish/';
 const TZ_MS = 5 * 3600_000; // Asia/Tashkent is UTC+5 all year
 const CLASS_SIZE = 4; // tongue twisters of one lesson, as in tez-aytish-teacher
@@ -137,6 +143,7 @@ Deno.serve(async (req) => {
     if (action === 'me') return reply(origin, await mine(me, today));
     if (action === 'get') return reply(origin, await profile(me, body, today));
     if (action === 'homework') return reply(origin, await homeworkNow(me, body, today));
+    if (action === 'obuna') return reply(origin, await obunaAction(me, body));
     if (action === 'seen') return reply(origin, await markSeen(me, body, today));
     if (action === 'set') return reply(origin, await setLook(me, body));
     if (action === 'group') return reply(origin, await groupMass(me, body, today));
@@ -481,7 +488,34 @@ async function groupSeason(g: GroupRow, students: StudentRow[], season: string, 
   }
   return seasonMass(season, to, students.map((s) => ({ id: s.id, joined: dayOf(Date.parse(s.created_at)) })), results, attendance, plans, g.lesson_days, lateHour(), (praise ?? []) as Praise[]);
 }
-async function accessTo(me: Me, id: unknown) {
+// ---------- «Obuna»: is the child paid for ----------
+type Obuna = { phase: string; open: boolean; until?: string | null; [k: string]: unknown };
+let obunaSecret = '';
+async function askObuna(body: Record<string, unknown>): Promise<any> {
+  if (!LITE_BOT_TOKEN) return null;
+  try {
+    if (!obunaSecret) obunaSecret = await sha256Hex(`sik-dz:${LITE_BOT_TOKEN}`);
+    const r = await fetch(OBUNA_URL, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sik-dz': obunaSecret }, body: JSON.stringify(body), signal: AbortSignal.timeout(6000) });
+    return await r.json().catch(() => null);
+  } catch { return null; }
+}
+// No answer leaves the child in: a failure of ours must not lock a family that has paid.
+async function obunaOf(ids: string[]): Promise<Record<string, Obuna>> {
+  if (!ids.length) return {};
+  const r = await askObuna({ legacy: ids });
+  if (!r?.ok) console.error('tez-aytish-profile obuna', String(r?.error ?? 'no_answer'));
+  return r?.states ?? {};
+}
+async function obunaAction(me: Me, b: any) {
+  const { student: s } = await accessTo(me, b?.studentId, true);
+  if (b?.plan !== undefined) {
+    const r = await askObuna({ legacy: [s.id], plan: String(b.plan), tg: me.id });
+    if (!r?.ok) fail(r?.error ? 409 : 503, String(r?.error ?? 'obuna_unavailable'));
+    return { ok: true, url: r.url, order: r.order, som: r.som, days: r.days };
+  }
+  return { ok: true, obuna: (await obunaOf([s.id]))[s.id] ?? null };
+}
+async function accessTo(me: Me, id: unknown, evenClosed = false) {
   if (typeof id !== 'string' || !UUID.test(id)) fail(400, 'bad_student');
   const { data: s } = await db.from('tez_aytish_students').select(STUDENT_COLS).eq('id', id).maybeSingle();
   if (!s || !s.active) fail(404, 'student_not_found');
@@ -491,6 +525,7 @@ async function accessTo(me: Me, id: unknown) {
   if (!staff) {
     const { data: f } = await db.from('tez_aytish_family_links').select('student_id').eq('student_id', s.id).eq('telegram_user_id', me.id).eq('active', true).maybeSingle();
     if (!f) fail(404, 'student_not_found');
+    if (!evenClosed && (await obunaOf([s.id]))[s.id]?.open === false) fail(402, 'obuna_closed');
   }
   return { student: s as StudentRow, group: asGroup(g), staff: !!staff };
 }
@@ -523,7 +558,8 @@ async function mine(me: Me, today: string) {
     for (const s of live.filter((x) => x.group_id === g.id)) kids.push({ ...brief(s, mass.get(s.id)), name: fullName(s), firstName: s.first_name, group: g.name });
   }
   kids.sort((a, b) => a.name.localeCompare(b.name));
-  return { ...base, kids };
+  const paid = me.owner || me.teacher ? {} : await obunaOf(kids.map((k) => k.id));
+  return { ...base, kids: kids.map((k) => ({ ...k, obuna: paid[k.id] ?? null })) };
 }
 
 async function profile(me: Me, b: any, today: string) {
@@ -753,7 +789,9 @@ async function cron(b: any, today: string, preview: boolean) {
     if (job === 'absent' && l.key !== today) continue;
     const students = await groupStudents(g.id);
     const texts = await twisterTexts(l.plan ? l.plan.ids : []);
+    const paid = await obunaOf(students.map((s) => s.id)); // homework at home is closed, so no reminder about it
     for (const s of students) {
+      if (paid[s.id]?.open === false) continue;
       if (l.key < dayOf(Date.parse(s.created_at))) continue;
       const hw = await homeworkState(s, g, today);
       let kind = '', text = '';

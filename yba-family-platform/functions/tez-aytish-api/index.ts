@@ -60,6 +60,7 @@ const FAMILY_BOT_TOKEN = (Deno.env.get('KIDSCAST_BOT_TOKEN') ?? '').trim();
 // Super Intellekt Kids: its parents' bot opens the trainer for the child's one daily tongue twister (see the header).
 const LITE_BOT_TOKEN = (Deno.env.get('SIK_LITE_BOT_TOKEN') ?? '').trim();
 const SIK_DZ_URL = 'https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/sik-lite?dz=1';
+const OBUNA_URL = 'https://uzivivmrixstxjvzkksz.supabase.co/functions/v1/sik-lite?obuna=1';
 const LITE_DAILY_CHECKS = 30;
 const HOME_TRIES = 5; // homework at home: tries of one tongue twister until it is passed
 const TZ_MS = 5 * 3600_000; // Asia/Tashkent is UTC+5 all year
@@ -268,7 +269,7 @@ async function check(req: Request, origin: string, user: { id: number; via: stri
   if (meta.home) {
     if (!meta.studentId || !meta.lessonKey) throw new Error('invalid_meta');
     const at = await homeStudent(telegramId, meta.studentId, meta.lessonKey, twister.id);
-    if ('error' in at) return reply(origin, { error: at.error }, at.error === 'student_not_allowed' || at.error === 'student_consent_missing' ? 403 : 409);
+    if ('error' in at) return reply(origin, { error: at.error }, at.error === 'obuna_closed' || at.error === 'student_not_allowed' || at.error === 'student_consent_missing' ? 403 : 409);
     return await judgeAndStore(form, origin, { telegramId, isAdmin, meta, twister, student: at, home: true });
   }
   // A teacher's lesson: the student must be the teacher's and the parents must have agreed (ticked by the teacher).
@@ -364,6 +365,8 @@ async function homeStudent(telegramId: number, studentId: string, lessonKey: str
   const { data: link } = await db.from('tez_aytish_family_links').select('student_id')
     .eq('student_id', studentId).eq('telegram_user_id', telegramId).eq('active', true).maybeSingle();
   if (!link) return { error: 'student_not_allowed' };
+  // «Obuna» (2026-12-25): homework at home is for a child who is paid for; no answer from sik-lite leaves it open.
+  if ((await sikDz({ legacy: [studentId] }, OBUNA_URL))?.states?.[studentId]?.open === false) return { error: 'obuna_closed' };
   const { data: s } = await db.from('tez_aytish_students').select('id,group_id,consent,active').eq('id', studentId).maybeSingle();
   if (!s || !s.active) return { error: 'student_not_allowed' };
   if (!s.consent) return { error: 'student_consent_missing' };
@@ -419,11 +422,11 @@ function liteTwister(childId: string, age: number, day: string) {
 // A call to sik-lite (project zamonaviy-kasblar): {probe: true} asks whether the child's Lite is open, otherwise it
 // records the day's check. null when the bot is not set up or sik-lite does not answer.
 let sikSecret = '';
-async function sikDz(body: Record<string, unknown>): Promise<any> {
+async function sikDz(body: Record<string, unknown>, url = SIK_DZ_URL): Promise<any> {
   if (!LITE_BOT_TOKEN) return null;
   try {
     if (!sikSecret) sikSecret = await sha256Hex(`sik-dz:${LITE_BOT_TOKEN}`);
-    const r = await fetch(SIK_DZ_URL, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sik-dz': sikSecret }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-sik-dz': sikSecret }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
     return await r.json().catch(() => null);
   } catch {
     return null;

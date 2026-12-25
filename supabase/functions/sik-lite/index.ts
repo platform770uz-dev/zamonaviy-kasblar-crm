@@ -10,6 +10,7 @@
 //   POST /sik-lite              Telegram webhook (X-Telegram-Bot-Api-Secret-Token = sha256('sik-lite-webhook:'+token));
 //   POST /sik-lite/api/<action> the Mini App (X-Telegram-Init-Data signed by the bot);
 //   POST /sik-lite?dz=1         tez-aytish-api reports a checked DZ (x-sik-dz = sha256('sik-dz:'+token));
+//   POST /sik-lite?obuna=1      the Tez aytish functions ask whether a student is paid for and order a payment (x-sik-dz too);
 //   POST /sik-lite?tick=1       pg_cron every 5 minutes (holds, reminders, offers, evening DZ nudge, Monday summary);
 //   POST /sik-lite?setup=1|0    webhook, commands and menu button (1) or only the status (0).
 // tick and setup need x-crm-secret = crm_maxfiy.tg_ichki. With that header the webhook and the API also take test
@@ -167,6 +168,7 @@ async function route(req: Request, url: URL, origin: string): Promise<Response> 
   const apiAt = parts.indexOf("api");
   try {
     if (url.searchParams.has("dz")) return await dzHook(req);
+    if (url.searchParams.has("obuna")) return await obunaHook(req);
     if (url.searchParams.has("tick") || url.searchParams.has("setup")) {
       if (!(await isInternal(req))) throw new HttpError(403, "forbidden");
       const result = url.searchParams.has("tick") ? await tick() : await setup(url.searchParams.get("setup") === "1");
@@ -278,6 +280,87 @@ async function refCodeOf(p: Row): Promise<string> {
 
 // ---------- children, points, coins ----------
 const childOpen = (c: Row, now = Date.now()) => c.status === "student" || (c.status === "trial" && !!c.access_until && Date.parse(c.access_until) > now);
+// ---------- «Obuna»: paid access (owner, 2026-12-25; SQL functions obuna_*) ----------
+// A student without a paid period sees only the payment window once the free time is over. If the database does not
+// answer, the child stays in: a failure of ours must not lock a family that has paid.
+async function obunaStates(children: string[], legacy: string[] = []): Promise<Record<string, Row>> {
+  if (!children.length && !legacy.length) return {};
+  const { data, error } = await db.rpc("obuna_states", { p_children: children, p_legacy: legacy });
+  if (error) { console.error("obuna states", error.code); return {}; }
+  return data ?? {};
+}
+const obunaClosed = (st: Row | undefined) => st?.open === false;
+// The Payme page of an order (the bank cards and the Payme app); the way back is the bot the family came from.
+async function obunaPay(child: string | null, legacy: string | null, plan: unknown, tgId: number, back: string) {
+  const { data, error } = await db.rpc("obuna_order", { p_child: child, p_legacy: legacy, p_plan: String(plan ?? ""), p_tg: tgId });
+  if (error || !data) throw new Error(`obuna order ${error?.code}`);
+  if (data.error) throw new HttpError(data.error === "tries" ? 429 : 409, String(data.error));
+  const params = `m=${data.merchant};ac.order_id=${data.order};a=${Number(data.som) * 100};l=uz;c=${back}`;
+  return { order: data.order, som: Number(data.som), days: Number(data.days), url: `https://checkout.paycom.uz/${btoa(params)}` };
+}
+async function obunaHook(req: Request): Promise<Response> {
+  if (!TOKEN || !constEq(req.headers.get("x-sik-dz") ?? "", await sha256Hex(`sik-dz:${TOKEN}`))) return json({ ok: false, error: "forbidden" }, 403);
+  const body = await req.json().catch(() => null);
+  const ids = (Array.isArray(body?.legacy) ? body.legacy : [body?.legacy]).map(String).filter((x: string) => /^[0-9a-f-]{36}$/.test(x)).slice(0, 100);
+  if (!ids.length) return json({ ok: false, error: "bad" }, 400);
+  if (body.plan === undefined) {
+    const { data, error } = await db.rpc("obuna_states", { p_children: [], p_legacy: ids });
+    return error ? json({ ok: false, error: "db" }, 500) : json({ ok: true, states: data ?? {} });
+  }
+  const tgId = Number(body.tg);
+  if (!Number.isSafeInteger(tgId) || tgId <= 0) return json({ ok: false, error: "bad" }, 400);
+  return json({ ok: true, ...(await obunaPay(null, ids[0], body.plan, tgId, "https://t.me/kidscast_bot")) });
+}
+async function apiObunaOrder(user: Row, body: Row) {
+  const c = await ownChild(user, body.child, true);
+  const s = await settings();
+  return await obunaPay(c.id, null, body.plan, user.id, `https://t.me/${s.bot.username ?? "SuperIntellektBot"}`);
+}
+async function apiObunaState(user: Row, body: Row) {
+  const c = await ownChild(user, body.child, true);
+  return { obuna: (await obunaStates([c.id]))[c.id] ?? null };
+}
+// Staff: who is paid up to when.
+async function apiObunaList() {
+  const [{ data, error }, { data: set }] = await Promise.all([db.rpc("obuna_list", {}), db.from("obuna_settings").select("enabled,free_until,plans,defer_days,operator").eq("id", 1).maybeSingle()]);
+  if (error) throw new Error(`obuna list ${error.code}`);
+  return { people: data ?? [], settings: set };
+}
+const obunaWho = (body: Row) => {
+  const uuid = (v: unknown) => (/^[0-9a-f-]{36}$/.test(String(v ?? "")) ? String(v) : null);
+  const child = uuid(body.child), legacy = uuid(body.legacy);
+  if (!child && !legacy) throw new HttpError(400, "child");
+  return { p_child: child, p_legacy: legacy };
+};
+// The operator's deferral: opens the family's children for some days, once per family; then the full price is due.
+async function apiObunaDefer(user: Row, body: Row) {
+  const who = obunaWho(body);
+  if (!dryOut()) {
+    const { data, error } = await db.rpc("obuna_defer", { ...who, p_by: user.id });
+    if (error || !data) throw new Error(`obuna defer ${error?.code}`);
+    if (data.error) throw new HttpError(409, String(data.error));
+  }
+  return await apiObunaList();
+}
+// Opens a child at once for money already taken in cash or on the card, also at a price of the operator's own (free only by the owner).
+async function apiObunaGrant(user: Row, body: Row, role: string | null) {
+  const who = obunaWho(body), days = intIn(body.days, 1, 90), source = ["cash", "card", "gift"].includes(body.source) ? body.source : null;
+  const som = source === "gift" ? 0 : intIn(body.som, 1000, 10_000_000);
+  if (!days) throw new HttpError(400, "days");
+  if (!source || (!som && source !== "gift")) throw new HttpError(400, "som");
+  if (source === "gift" && role !== "owner") throw new HttpError(403, "owner_only");
+  if (dryOut()) return {};
+  const { error } = await db.rpc("obuna_open", { ...who, p_plan: "qolda", p_days: days, p_amount: som, p_source: source, p_order: null, p_by: user.id, p_note: null });
+  if (error) throw new HttpError(409, "child");
+  return await apiObunaList();
+}
+async function apiObunaUndo(body: Row) {
+  const id = intIn(body.id, 1, Number.MAX_SAFE_INTEGER);
+  const { data: o } = id ? await db.from("obuna_periods").select("source").eq("id", id).maybeSingle() : { data: null };
+  if (!o || o.source === "payme") throw new HttpError(409, "status"); // money that came through Payme is returned in Payme
+  if (!dryOut()) { const { error } = await db.rpc("obuna_cancel", { p_period: id }); if (error) throw new Error(`obuna undo ${error.code}`); }
+  return await apiObunaList();
+}
 async function childrenOf(parentId: number): Promise<Row[]> {
   const { data } = await db.from("sik_children").select("*").eq("parent_id", parentId).neq("status", "left").order("created_at");
   return data ?? [];
@@ -398,7 +481,7 @@ const prevMonth = (now = Date.now()) => {
   const until = leagueStart(true, now), since = leagueStart(true, Date.parse(until) - 86400000), d = loc(since);
   return { since, until, label: MONTHS[d.getUTCMonth()], key: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}` };
 };
-async function childView(c: Row, s: Settings, now = Date.now()) {
+async function childView(c: Row, s: Settings, now = Date.now(), obuna?: Row) {
   const student = c.status === "student";
   const [t, streak, dzToday, mine] = await Promise.all([
     totals([c.id], leagueStart(true, now)), streakOf(c.id, tday(now)),
@@ -409,7 +492,7 @@ async function childView(c: Row, s: Settings, now = Date.now()) {
   const level = levelOf(points);
   const discount = Math.min(Math.max(0, coins) * COIN_SOM, Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100));
   return {
-    id: c.id, name: c.name, age: c.age, bear: c.bear_name, status: c.status, open: childOpen(c, now), access_until: c.access_until,
+    id: c.id, name: c.name, age: c.age, bear: c.bear_name, status: c.status, open: childOpen(c, now) && !obunaClosed(obuna), obuna: obuna ?? null, access_until: c.access_until,
     points, level, level_name: LEVEL_NAMES[level - 1], next: LEVELS[level] ?? null, prev: LEVELS[level - 1],
     streak, dz_today: dzToday ? { stars: dzToday.stars, points: dzToday.points } : null,
     month_points: period, b2b_points: B2B_POINTS,
@@ -1432,7 +1515,9 @@ async function dzHook(req: Request): Promise<Response> {
   return json(await recordDz(tgId, childId, twister, stars, body.passed === true));
 }
 async function openChildFor(tgId: number, childId: string, now = Date.now()): Promise<Row | null> {
-  const kids = (await childrenOf(tgId)).filter((c) => childOpen(c, now));
+  const live = (await childrenOf(tgId)).filter((c) => childOpen(c, now));
+  const paid = await obunaStates(live.filter((c) => c.status === "student").map((c) => c.id));
+  const kids = live.filter((c) => !obunaClosed(paid[c.id]));
   return childId ? kids.find((k) => k.id === childId) ?? null : kids[0] ?? null;
 }
 async function probeDz(tgId: number, childId: string) {
@@ -1569,7 +1654,8 @@ async function tick() {
     ]);
     const skip = new Set([...(sent ?? []), ...(doneToday ?? [])].map((r: Row) => r.child_id));
     // A child opened in the last 3 hours just heard «Super Ayiq uyg‘ondi» — no «uxlab qoldi» the same evening.
-    const due = (kids ?? []).filter((c: Row) => childOpen(c, now) && !skip.has(c.id) && !(evening && Date.parse(c.updated_at) > now - 3 * 3600_000)).slice(0, 150);
+    const paid = await obunaStates((kids ?? []).filter((c: Row) => c.status === "student").map((c: Row) => c.id));
+    const due = (kids ?? []).filter((c: Row) => childOpen(c, now) && !obunaClosed(paid[c.id]) && !skip.has(c.id) && !(evening && Date.parse(c.updated_at) > now - 3 * 3600_000)).slice(0, 150);
     const week = monday && due.length ? await totals(due.map((c: Row) => c.id), iso(now - 7 * 86400000)) : {};
     for (const c of due) {
       if (!(await claimChild(c.id, kind))) continue;
@@ -1776,6 +1862,12 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     notices_read: () => apiNoticesRead(user!),
     money: () => apiMoney(user!),
     coins_to_money: () => apiCoinsToMoney(user!, body),
+    obuna_order: () => apiObunaOrder(user!, body),
+    obuna_state: () => apiObunaState(user!, body),
+    obuna_list: async () => { need("owner", "admin"); return await apiObunaList(); },
+    obuna_defer: async () => { need("owner", "admin"); return await apiObunaDefer(user!, body); },
+    obuna_grant: async () => { need("owner", "admin"); return await apiObunaGrant(user!, body, role); },
+    obuna_undo: async () => { need("owner"); return await apiObunaUndo(body); },
     // staff: checks, cash, the months of the course
     payments: async () => { need("owner", "admin"); return await apiPayments(); },
     pay_decide: async () => { need("owner", "admin"); return await apiPayDecide(user!, body, role); },
@@ -1799,7 +1891,8 @@ async function apiState(user: Row, role: string | null) {
   const now = Date.now();
   const kids = p ? await childrenOf(user.id) : [];
   const children = [];
-  for (const c of kids) children.push(await childView(c, s, now));
+  const paid = await obunaStates(kids.filter((c) => c.status === "student").map((c) => c.id));
+  for (const c of kids) children.push(await childView(c, s, now, paid[c.id]));
   const bookings = p ? (await parentBookings(user.id)).map((b) => ({
     code: b.code, child: b.child_name, child_id: b.child_id, status: b.status, hold_until: b.hold_until, access_until: b.access_until,
     lesson: b.lesson ? { starts_at: b.lesson.starts_at, duration_min: b.lesson.duration_min } : null,
@@ -2123,9 +2216,10 @@ async function apiMoneyAdjust(user: Row, body: Row) {
   await notice(id, "money", refund ? "Pul qaytarildi" : "Balans tuzatildi", `${refund ? "−" : amount > 0 ? "+" : "−"}${sum(Math.abs(amount))} so‘m · ${note} · balans ${sum(balance)} so‘m`, {});
   return { balance };
 }
-async function ownChild(user: Row, id: unknown): Promise<Row> {
+async function ownChild(user: Row, id: unknown, evenClosed = false): Promise<Row> {
   const c = await childById(String(id ?? ""));
   if (!c || Number(c.parent_id) !== Number(user.id)) throw new HttpError(404, "child");
+  if (!evenClosed && c.status === "student" && obunaClosed((await obunaStates([c.id]))[c.id])) throw new HttpError(402, "obuna");
   return c;
 }
 // The video lessons («Darslik»): the Mini App reports a finished film ('watch'), a finished test ('test') and, once after
