@@ -574,12 +574,18 @@ async function claimChild(id: string, kind: string) {
   const { error } = await db.from("sik_child_sent").insert({ child_id: id, kind });
   return !error;
 }
+// How long the trial's money counts toward the first month: 48 hours after the lesson, and while the lower first month
+// of obuna_settings runs (owner, 2026-12-25: 201 000 until December 31), until its end.
+async function creditEnd(until: number): Promise<string> {
+  const { first } = await settings();
+  return iso(first && Date.parse(first.until) > Date.now() ? Math.max(until, Date.parse(first.until)) : until);
+}
 // A booking became paid: Lite opens for its child until the lesson end + 48 h, and a friend's invitation pays off.
 // The price paid for it stays on the family's so'm balance until then and pays for the first month, or for the trial.
 async function bookingPaid(b: Row, l: Row | null, by: number | null, amount: number | null = null, paymentId: string | null = null) {
   const until = l ? lessonEnd(l) + AFTER_MS : Date.now() + AFTER_MS;
   const patch = {
-    status: "paid", paid_at: new Date().toISOString(), confirmed_by: by, access_until: iso(until), credit_until: iso(until), updated_at: new Date().toISOString(),
+    status: "paid", paid_at: new Date().toISOString(), confirmed_by: by, access_until: iso(until), credit_until: await creditEnd(until), updated_at: new Date().toISOString(),
     ...(amount ? { paid_amount: amount } : {}), ...(paymentId ? { payment_id: paymentId } : {}),
   };
   await db.from("sik_bookings").update(patch).eq("id", b.id);
@@ -1360,7 +1366,7 @@ async function moveBooking(b: Row, lesson: Row) {
   const patch: Row = { lesson_id: lesson.id, updated_at: new Date().toISOString() };
   if (b.status === "paid") {
     const until = lessonEnd(lesson) + AFTER_MS;
-    Object.assign(patch, { reschedules: (b.reschedules ?? 0) + 1, access_until: iso(until), credit_until: iso(until) });
+    Object.assign(patch, { reschedules: (b.reschedules ?? 0) + 1, access_until: iso(until), credit_until: await creditEnd(until) });
     const child = b.child_id ? await childById(b.child_id) : null;
     if (child) await openTrial(child, until);
   }
@@ -2533,7 +2539,7 @@ async function lessonMoved(l: Row) {
   const until = lessonEnd(l) + AFTER_MS;
   for (const b of bs ?? []) {
     if (PAID.includes(b.status)) {
-      await db.from("sik_bookings").update({ access_until: iso(until), credit_until: iso(until), updated_at: new Date().toISOString() }).eq("id", b.id);
+      await db.from("sik_bookings").update({ access_until: iso(until), credit_until: await creditEnd(until), updated_at: new Date().toISOString() }).eq("id", b.id);
       const child = b.child_id ? await childById(b.child_id) : null;
       if (child) await openTrial(child, until);
     }
