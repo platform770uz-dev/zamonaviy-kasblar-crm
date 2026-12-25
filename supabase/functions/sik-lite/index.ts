@@ -78,6 +78,7 @@ type Settings = {
   center: { address: string; landmark: string; map_url: string };
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
+  first: { som: number; until: string } | null; // the first month's price for new families until a date (obuna_settings)
   referral: { inviter_coins: number; friend_discount: number };
   bot: { username?: string; name?: string };
 };
@@ -216,13 +217,17 @@ const answer = (cq: Row, text = "") => tg("answerCallbackQuery", { callback_quer
 let settingsMemo: { at: number; v: Settings } | null = null;
 async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
-  const { data } = await db.from("sik_settings").select("key,value").in("key", SETTING_KEYS);
+  const [{ data }, { data: ob }] = await Promise.all([
+    db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
+    db.from("obuna_settings").select("first_som,first_until").eq("id", 1).maybeSingle(),
+  ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
     card: { number: String(m.card?.number ?? ""), holder: String(m.card?.holder ?? "") },
     center: { address: String(m.center?.address ?? ""), landmark: String(m.center?.landmark ?? ""), map_url: String(m.center?.map_url ?? "") },
     prices: { price: Number(m.prices?.price) || 99000, course_price: Number(m.prices?.course_price) || 600000 },
     discounts: Array.isArray(m.discounts) ? m.discounts : [],
+    first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: String(ob.first_until) } : null,
     referral: { inviter_coins: Number(m.referral?.inviter_coins ?? 500), friend_discount: Number(m.referral?.friend_discount ?? 20000) },
     bot: m.bot && typeof m.bot === "object" ? m.bot : {},
   };
@@ -668,17 +673,22 @@ async function balanceNews(p: Row, r: { paid: Row[]; opened: Row[]; lessons: Rec
 }
 
 // ---------- offer ----------
+// After a trial (b is a booking) the first month has the price of obuna_settings.first_som until its date (owner,
+// 2026-12-25: 300 000 until December 31, less the 99 000 paid); otherwise the course price with the season discount.
 function offer(s: Settings, b: Row, now = Date.now()) {
-  const d = s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
-  const pct = d ? Math.max(0, Math.min(90, Number(d.pct) || 0)) : 0;
-  const after = Math.round(s.prices.course_price * (100 - pct) / 100);
+  const first = b.id && s.first && s.first.som < s.prices.course_price && Date.parse(s.first.until) > now ? s.first : null;
+  const d = first ? null : s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
+  const after = first ? first.som : Math.round(s.prices.course_price * (100 - (d ? Math.max(0, Math.min(90, Number(d.pct) || 0)) : 0)) / 100);
+  const pct = Math.round(100 - after * 100 / s.prices.course_price);
   const creditOk = b.status !== "converted" && PAID.includes(b.status) && !!b.credit_until && Date.parse(b.credit_until) > now;
   const credit = creditOk ? s.prices.price : 0;
-  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until: creditOk ? String(b.credit_until) : null };
+  const until = creditOk ? iso(Math.min(Date.parse(b.credit_until), first ? Date.parse(first.until) - 60000 : Infinity)) : null;
+  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first ? iso(Date.parse(first.until) - 60000) : null };
 }
 function offerText(o: ReturnType<typeof offer>) {
   const lines = ["🎁 <b>Asosiy kurs</b> — oyiga 8 dars (haftada 2 marta, 90 daqiqa):"];
   lines.push(o.pct ? `${sum(o.course)} → ${sum(o.after)} so‘m (−${o.pct}%${o.season ? `, «${esc(o.season)}» mavsumi` : ""})` : `${sum(o.course)} so‘m`);
+  if (o.first && !o.until) lines.push(`⏳ Bu narx ${fmtShort(o.first)} gacha`);
   if (o.credit && o.until) {
     lines.push(`Sinov uchun to‘langan ${sum(o.credit)} so‘m hisobga olinadi → <b>1-oy ${sum(o.final)} so‘m</b>`);
     lines.push(`⏳ Taklif ${fmtWhen(o.until)} gacha amal qiladi`);
