@@ -86,6 +86,7 @@ type Settings = {
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string | null } | null; // the first month's price for new families; until null = no last day (obuna_settings)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
+  reels: number; // «Oyning eng yaxshi roligi»: its prize in so'm, 0 = off (obuna_settings.start_reels, reel_som)
   look: { students: number } | null; // «Yagona ko‘rinish» and the math of the day (obuna_settings.start_look); the pupils of obuna_free get them from that moment on
   start: { som: number; days: number; free: boolean } | null; // «Onlayn oy»: what a new family is offered at once (obuna_settings.start_som)
   operator: string; // the Telegram username behind «O‘z vaqtim»
@@ -229,7 +230,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,start_look,look_students_from,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -240,6 +241,7 @@ async function settings(): Promise<Settings> {
     first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null } : null, // until null: no last day, until the owner ends it
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
+    reels: ob?.start_reels === true ? Number(ob.reel_som) || 0 : 0,
     look: ob?.start_look === true ? { students: ob.look_students_from ? Date.parse(ob.look_students_from) : 0 } : null,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
     referral: { inviter_coins: Number(m.referral?.inviter_coins ?? 500), friend_discount: Number(m.referral?.friend_discount ?? 20000) },
@@ -862,6 +864,7 @@ async function onUpdate(u: Row) {
     }
     return await showMenu(p);
   }
+  if ((m.video || m.video_note || /^video\//.test(String(m.document?.mime_type ?? ""))) && await reelFamily(p)) return await onReel(p, m);
   if (m.photo || m.document) return await onCheck(p, m);
   if (/^\d{6}$/.test(text) && (p.state === "code" || !p.state || p.state === "done")) return await redeemInvite(p, text);
   if (text) return await onText(p, text);
@@ -1302,9 +1305,11 @@ async function onCallback(cq: Row) {
   const data = String(cq.data ?? "");
   if (!cq.from) return;
   if (data.startsWith("PAY:")) { const [, d, id] = data.split(":"); return await payDecision(cq, d === "OK", id ?? ""); }
+  if (data.startsWith("RJ:")) return await reelMark(cq, data.split(":").slice(1));
   if (data.startsWith("ST:")) { const [, d, id] = data.split(":"); return await staffDecision(cq, d === "OK", Number(id)); }
   await answer(cq);
   const p = await touchParent(cq.from);
+  if (data.startsWith("RC:")) return await reelFor(p, data.slice(3));
   if (data === "REG") return await startReg(p);
   if (data === "CODE") { await saveParent(p, { state: "code" }); return await send(p.telegram_id, "🔢 Administrator bergan 6 xonali kodni yuboring."); }
   if (data === "NEW") return p.phone && p.parent_name ? await askChild(p) : await startReg(p);
@@ -1827,6 +1832,14 @@ async function tick() {
     }
   }
 
+  if (local.getUTCDate() === 1 && hh === 10 && (await settings()).reels) {
+    const pm = prevMonth(now), top = await reelTop(pm.since, pm.until, 3), som = (await settings()).reels;
+    if (top.length) {
+      out.reels = 1;
+      await ownersAlert([`🎬 <b>${pm.label} oyining eng yaxshi roliklari</b>`, ...top.map((r, i) => `${i + 1}. ${esc(r.name)}: ${mark1(r.avg)} (№${r.id})`), "", `G‘olibni ilovada tasdiqlang: «Boshqaruv» → «Roliklar». Sovrin ${sum(som)} so‘m.`].join("\n"), `reel:${pm.key}`);
+    }
+  }
+
   const { data: quiet } = await db.from("sik_parents").select("*").not("phone", "is", null).is("abandon_notified_at", null).neq("state", "done").neq("state", "code").lt("updated_at", iso(now - 60 * 60000)).limit(50);
   for (const p of quiet ?? []) {
     if (!dryOut()) await db.from("sik_parents").update({ abandon_notified_at: iso(now) }).eq("telegram_id", p.telegram_id);
@@ -1961,6 +1974,12 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     notices_read: () => apiNoticesRead(user!),
     money: () => apiMoney(user!),
     coins_to_money: () => apiCoinsToMoney(user!, body),
+    reel_ask: () => apiReelAsk(user!, body),
+    reels: async () => { need("owner", "admin", "teacher"); return await apiReels(role!); },
+    reel_next: async () => { need("owner", "admin", "teacher"); return { sent: await reelNext(user!.id) }; },
+    reel_show: async () => { need("owner", "admin"); return await apiReelShow(user!, body); },
+    reel_win: async () => { need("owner"); return await apiReelWin(user!, body); },
+    reel_given: async () => { need("owner"); return await apiReelGiven(body); },
     way_step: () => apiWayStep(user!, body),
     way_items: () => apiWayItems(body),
     obuna_order: () => apiObunaOrder(user!, body),
@@ -2014,9 +2033,10 @@ async function apiState(user: Row, role: string | null) {
   const start = s.start && !role && !kids.length && p?.source !== "kv" ? { ...s.start, som: startPrice(p, s) } : null;
   // «Yo‘l» is for the same families only: nobody signed up yet, signed up and not paid, or in the paid online month
   const onWay = s.way && !!(start || (!role && children.some((c: Row) => (c.obuna?.fresh && (c.obuna.plans ?? []).some((x: Row) => x.start)) || (c.online_until && Date.parse(c.online_until) > now))));
-  const look = !!s.look && !(now < s.look.students && kids.length && ((await db.from("obuna_free").select("id").in("child_id", kids.map((c) => c.id)).limit(1)).data ?? []).length);
+  const look = await hasLook(kids, s, now);
+  const reels = s.reels && look && p ? await reelState(p, children, s) : null;
   return {
-    look: look ? 1 : 0,
+    look: look ? 1 : 0, reels, reels_on: s.reels && look ? 1 : 0,
     way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
@@ -2070,6 +2090,166 @@ async function apiRedeem(user: Row, body: Row) {
   }
   await redeemInvite(p, code);
   return { redeemed: true };
+}
+// ---------- «Oyning eng yaxshi roligi» (owner, 2026-12-25): the reel comes to the bot chat, a teacher marks it there ----------
+const REELS_MONTH = 4, REEL_SEC = 90, MARKS = ["Nutq", "Kadr", "Montaj"]; // the app says 60 seconds; a bit more is not turned away
+const mark1 = (n: unknown) => Number(n).toFixed(1).replace(".", ",");
+const reelAvg = (r: Row) => Math.round((r.speech + r.frame + r.edit) / 3 * 10) / 10;
+async function reelTop(since: string, until: string, top = 10): Promise<Row[]> {
+  const { data, error } = await db.rpc("sik_reel_top", { p_since: since, p_until: until, p_top: top });
+  if (error) throw new Error(`reels ${error.code}`);
+  return data ?? [];
+}
+async function reelById(n: number): Promise<Row | null> {
+  const { data: r } = await db.from("sik_reels").select("*").eq("id", n).maybeSingle();
+  if (!r) return null;
+  const { data: c } = await db.from("sik_children").select("name").eq("id", r.child_id).maybeSingle();
+  return { ...r, name: c?.name ?? "" };
+}
+// The new look, the math and the reels: everyone but the steady pupils of obuna_free, who get them from their own day on.
+async function hasLook(kids: Row[], s: Settings, now = Date.now()): Promise<boolean> {
+  return !!s.look && !(now < s.look.students && kids.length && ((await db.from("obuna_free").select("id").in("child_id", kids.map((c) => c.id)).limit(1)).data ?? []).length);
+}
+// A family whose video in the chat is a reel; anyone else's is treated as before.
+async function reelFamily(p: Row): Promise<boolean> {
+  const s = await settings();
+  if (!s.reels) return false;
+  const kids = await childrenOf(p.telegram_id);
+  return kids.length > 0 && await hasLook(kids, s);
+}
+const nextMonth = (now = Date.now()) => { const d = loc(now); return iso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - TZ_MS); };
+// The children of a parent who may send one now: the app is open (a pupil, the online month, a trial).
+async function reelKids(parentId: number): Promise<Row[]> {
+  const kids = (await childrenOf(parentId)).filter((c) => childOpen(c)), st = await obunaStates(kids.map((c) => c.id));
+  return kids.filter((c) => !obunaClosed(st[c.id]));
+}
+async function reelsOf(ids: string[], now = Date.now()): Promise<Row[]> {
+  if (!ids.length) return [];
+  const { data } = await db.from("sik_reels").select("*").in("child_id", ids).gte("created_at", leagueStart(true, now)).order("id");
+  return data ?? [];
+}
+async function reelState(p: Row, children: Row[], s: Settings) {
+  const open = children.filter((c) => c.open).map((c) => String(c.id));
+  if (!open.length) return null;
+  const pm = prevMonth(), [mine, win] = await Promise.all([reelsOf(open), db.from("sik_reel_wins").select("reel_id").eq("month", `${pm.key}-01`).maybeSingle().then((r: Row) => (r.data ? reelById(Number(r.data.reel_id)) : null))]);
+  return {
+    som: s.reels, until: nextMonth(), max: REELS_MONTH,
+    kids: Object.fromEntries(open.map((id) => [id, mine.filter((r) => r.child_id === id).map((r) => ({ n: r.id, at: r.created_at, m: r.rated_at ? [r.speech, r.frame, r.edit] : null }))])),
+    last: win ? { label: pm.label, name: win.name, avg: reelAvg(win) } : null,
+  };
+}
+// The app's «Rolik yuborish»: the bot asks for the video in its chat, where Telegram itself uploads it.
+async function apiReelAsk(user: Row, body: Row) {
+  const s = await settings(), p = await parentOf(user.id);
+  if (!s.reels || !p) throw new HttpError(409, "off");
+  const c = (await reelKids(user.id)).find((k) => String(k.id) === String(body.child));
+  if (!c) throw new HttpError(403, "closed");
+  if ((await reelsOf([c.id])).length >= REELS_MONTH) throw new HttpError(409, "month");
+  if (!dryOut()) await saveParent(p, { state_data: { ...(p.state_data ?? {}), reel_child: c.id } });
+  const r = await send(user.id, `🎬 <b>${esc(c.name)}</b>ning roligini shu chatga yuboring.\n\n60 soniyagacha, telefon tik holda. Ustoz nutq, kadr va montajga 1 dan 5 gacha baho qo‘yadi.`);
+  if (!r.ok) throw new HttpError(409, "bot");
+  return { asked: true };
+}
+async function onReel(p: Row, m: Row) {
+  const kind = m.video ? "video" : m.video_note ? "video_note" : "document", f = m[kind], s = await settings();
+  if (!f?.file_id) return;
+  const kids = await reelKids(p.telegram_id);
+  if (!kids.length) return await send(p.telegram_id, "Rolik yuborish onlayn oy va kurs o‘quvchilari uchun ochiq 👇", inline([[app("Ilovani ochish")]]));
+  if (Number(f.duration) > REEL_SEC) return await send(p.telegram_id, "Rolik uzunroq chiqibdi. 60 soniyagacha qisqartirib, qayta yuboring.");
+  const file = { id: f.file_id, uid: f.file_unique_id ?? f.file_id, kind, sec: Number(f.duration) || null }, asked = p.state_data?.reel_child;
+  const c = kids.length === 1 ? kids[0] : kids.find((k) => k.id === asked);
+  if (c) return await takeReel(p, c, file, s);
+  await saveParent(p, { state_data: { ...(p.state_data ?? {}), reel_file: file } });
+  await send(p.telegram_id, "Bu kimning roligi?", inline(kids.slice(0, 6).map((k) => [cb(String(k.name).slice(0, 40), `RC:${k.id}`)])));
+}
+async function reelFor(p: Row, id: string) {
+  const c = (await reelKids(p.telegram_id)).find((k) => k.id === id), file = p.state_data?.reel_file;
+  if (c && file) await takeReel(p, c, file, await settings());
+}
+async function takeReel(p: Row, c: Row, f: Row, s: Settings) {
+  const { reel_child: _c, reel_file: _f, ...rest } = p.state_data ?? {};
+  if (!s.reels) return;
+  const n = (await reelsOf([c.id])).length;
+  if (n >= REELS_MONTH) return await send(p.telegram_id, `${esc(c.name)} bu oy ${REELS_MONTH} ta rolik yubordi. Yangisini 1-sanadan yuborsa bo‘ladi.`);
+  const { data: r, error } = await db.from("sik_reels").insert({ child_id: c.id, parent_id: p.telegram_id, file_id: f.id, file_uid: f.uid, kind: f.kind, duration: f.sec }).select("id").single();
+  if (error) return await send(p.telegram_id, error.code === "23505" ? "Bu rolik allaqachon yuborilgan." : "Rolik saqlanmadi. Birozdan keyin qayta yuboring.");
+  await saveParent(p, { state_data: rest });
+  await send(p.telegram_id, `✅ ${esc(c.name)}ning roligi qabul qilindi, raqami №${r.id}.\n\nUstoz baholagach, shu yerga xabar keladi. Bu oy yana ${REELS_MONTH - n - 1} ta yuborsa bo‘ladi.`, inline([[app("Ilovani ochish")]]));
+  // the judges hear of the first one that waits, not of each
+  const { count } = await db.from("sik_reels").select("id", { count: "exact", head: true }).is("rated_at", null);
+  if (count === 1) for (const chat of await judges(p.telegram_id)) await send(chat, "🎬 Yangi rolik baholashni kutmoqda.", inline([[cb("Baholash", "RJ:next")]]));
+}
+// The teachers; the owners when there is no teacher but the family itself.
+async function judges(but: number): Promise<number[]> {
+  const { data } = await db.from("sik_staff").select("telegram_id").eq("status", "active").eq("role", "teacher");
+  const t = (data ?? []).map((x: Row) => Number(x.telegram_id)).filter((x: number) => x !== but);
+  return t.length ? t : await ownerIds();
+}
+// The next reel to mark, without a name; never the judge's own child.
+const reelKeys = (id: number, m: number[]) => ({ inline_keyboard: [...MARKS.map((t, i) => [1, 2, 3, 4, 5].map((v) => cb(`${v === 1 ? `${t} ` : ""}${m[i] === v ? `✅${v}` : v}`, `RJ:${id}:${m.map((x, j) => (j === i ? v : x)).join("")}`))), ...(m.every(Boolean) ? [[cb("Bahoni saqlash", `RJ:${id}:${m.join("")}:ok`)]] : [])] });
+const sendReel = (chat: number, r: Row, caption: string, keys?: Row) => r.kind === "video_note"
+  ? tg("sendVideoNote", { chat_id: chat, video_note: r.file_id, ...(keys ? { reply_markup: keys } : {}) })
+  : tg(r.kind === "document" ? "sendDocument" : "sendVideo", { chat_id: chat, [r.kind === "document" ? "document" : "video"]: r.file_id, caption, ...(keys ? { reply_markup: keys } : {}) });
+async function reelNext(judge: number): Promise<boolean> {
+  const { data } = await db.from("sik_reels").select("*").is("rated_at", null).neq("parent_id", judge).order("id").limit(1);
+  const r = data?.[0];
+  if (!r) return false;
+  const out = await sendReel(judge, r, `Rolik №${r.id}. Uchala qatorda 1 dan 5 gacha baho tanlang, keyin saqlang.`, reelKeys(r.id, [0, 0, 0]));
+  if (!out.ok) throw new HttpError(409, "bot");
+  return true;
+}
+async function reelMark(cq: Row, a: string[]) {
+  const who = Number(cq.from.id);
+  if (!(await roleOf(who))) return await answer(cq, "Faqat ustoz baholaydi");
+  if (a[0] === "next") { await answer(cq); if (!(await reelNext(who))) await send(who, "Hozircha baholanmagan rolik yo‘q."); return; }
+  const id = Number(a[0]), m = String(a[1] ?? "").split("").map(Number);
+  if (!Number.isSafeInteger(id) || m.length !== 3 || m.some((x) => !(x >= 0 && x <= 5))) return await answer(cq);
+  const at = cq.message ? { chat_id: cq.message.chat.id, message_id: cq.message.message_id } : null;
+  if (a[2] !== "ok") { await answer(cq); if (at) await tg("editMessageReplyMarkup", { ...at, reply_markup: reelKeys(id, m) }); return; }
+  if (m.some((x) => !x)) return await answer(cq, "Uchala mezonga baho bering");
+  const { data: rows } = await db.from("sik_reels").update({ speech: m[0], frame: m[1], edit: m[2], rated_by: who, rated_at: new Date().toISOString() }).eq("id", id).is("rated_at", null).neq("parent_id", who).select("id");
+  const r = rows?.length ? await reelById(id) : null;
+  await answer(cq, r ? "Saqlandi" : "Bu rolik baholangan");
+  if (at) await tg("editMessageReplyMarkup", { ...at, reply_markup: { inline_keyboard: [] } });
+  if (!r) return;
+  const name = r.name, line = MARKS.map((t, i) => `${t} ${m[i]}`).join(", ");
+  await send(who, `№${id}: ${line}. O‘rtacha ${mark1(reelAvg(r))}.`);
+  await notice(Number(r.parent_id), "reel", `${name}ning roligi baholandi: ${mark1(reelAvg(r))}`, line, { reel: id }, r.child_id);
+  await send(Number(r.parent_id), `🎬 ${esc(name)}ning №${id} roligi baholandi.\n\n${line}. O‘rtacha <b>${mark1(reelAvg(r))}</b>.`, inline([[app("Ilovada ko‘rish")]]));
+  if (!(await reelNext(who).catch(() => false))) await send(who, "Hammasi baholandi. Rahmat!");
+}
+// Staff: how many wait, the best of this month and of the last one. The names are for the owner and the administrator.
+async function apiReels(role: string) {
+  const s = await settings(), pm = prevMonth(), names = role !== "teacher";
+  const [{ count }, now, prev, { data: win }] = await Promise.all([
+    db.from("sik_reels").select("id", { count: "exact", head: true }).is("rated_at", null),
+    reelTop(leagueStart(true), nextMonth()), reelTop(pm.since, pm.until),
+    db.from("sik_reel_wins").select("reel_id,som,at,given_at").eq("month", `${pm.key}-01`).maybeSingle(),
+  ]);
+  const view = (r: Row) => ({ n: r.id, m: [r.speech, r.frame, r.edit], avg: Number(r.avg), name: names ? r.name : null });
+  return { on: !!s.reels, som: s.reels, wait: count ?? 0, top: now.map(view), prev: prev.map(view), prev_label: pm.label, win: win ? { n: win.reel_id, given: !!win.given_at } : null };
+}
+async function apiReelShow(user: Row, body: Row) {
+  const r = await reelById(intIn(body.n, 1, 1e12) ?? 0);
+  if (!r) throw new HttpError(404, "reel");
+  const out = await sendReel(user.id, r, `№${r.id}. ${r.name}${r.rated_at ? `. O‘rtacha ${mark1(reelAvg(r))}` : ""}`);
+  if (!out.ok) throw new HttpError(409, "bot");
+  return { sent: true };
+}
+// The owner names the winner of the month that has ended; the money itself is his to hand over.
+async function apiReelWin(user: Row, body: Row) {
+  const s = await settings(), pm = prevMonth(), n = intIn(body.n, 1, 1e12), r = (await reelTop(pm.since, pm.until)).find((x) => Number(x.id) === n);
+  if (!s.reels || !r) throw new HttpError(404, "reel");
+  const { error } = await db.from("sik_reel_wins").insert({ month: `${pm.key}-01`, reel_id: n, som: s.reels, by_id: user.id });
+  if (error) throw new HttpError(409, "done");
+  const { data: x } = await db.from("sik_reels").select("parent_id,child_id").eq("id", n).single();
+  await notice(Number(x.parent_id), "reel", `${r.name} ${pm.label} oyining g‘olibi!`, `Eng yaxshi rolik uchun sovrin: ${sum(s.reels)} so‘m. Administrator siz bilan bog‘lanadi.`, { reel: n }, x.child_id);
+  const m = await send(Number(x.parent_id), `🏆 Tabriklaymiz! <b>${esc(r.name)}</b>ning roligi ${pm.label} oyining eng yaxshisi bo‘ldi.\n\nSovrin ${sum(s.reels)} so‘m. Administrator siz bilan bog‘lanadi.`);
+  return { won: true, told: !!m.ok };
+}
+async function apiReelGiven(_body: Row) {
+  const { data } = await db.from("sik_reel_wins").update({ given_at: new Date().toISOString() }).eq("month", `${prevMonth().key}-01`).is("given_at", null).select("month");
+  return { given: !!data?.length };
 }
 // «Yo‘l»: which steps a new family reached (once each) and how the tasks are answered (no name, no id)
 const WAY_STEPS = ["open", "reel", "age", "q1", "q2", "q3", "offer", "early", "film", "name", "level"];
