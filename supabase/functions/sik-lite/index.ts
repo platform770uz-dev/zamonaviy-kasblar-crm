@@ -80,6 +80,7 @@ type Settings = {
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string | null } | null; // the first month's price for new families; until null = no last day (obuna_settings)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
+  look: { students: number } | null; // «Yagona ko‘rinish» and the math of the day (obuna_settings.start_look); the pupils of obuna_free get them from that moment on
   start: { som: number; days: number; free: boolean } | null; // «Onlayn oy»: what a new family is offered at once (obuna_settings.start_som)
   operator: string; // the Telegram username behind «O‘z vaqtim»
   referral: { inviter_coins: number; friend_discount: number };
@@ -222,7 +223,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,start_look,look_students_from,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -233,6 +234,7 @@ async function settings(): Promise<Settings> {
     first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null } : null, // until null: no last day, until the owner ends it
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
+    look: ob?.start_look === true ? { students: ob.look_students_from ? Date.parse(ob.look_students_from) : 0 } : null,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
     referral: { inviter_coins: Number(m.referral?.inviter_coins ?? 500), friend_discount: Number(m.referral?.friend_discount ?? 20000) },
     bot: m.bot && typeof m.bot === "object" ? m.bot : {},
@@ -1979,7 +1981,9 @@ async function apiState(user: Row, role: string | null) {
   const start = s.start && !role && !kids.length && p?.source !== "kv" ? { ...s.start, som: startPrice(p, s) } : null;
   // «Yo‘l» is for the same families only: nobody signed up yet, signed up and not paid, or in the paid online month
   const onWay = s.way && !!(start || (!role && children.some((c: Row) => (c.obuna?.fresh && (c.obuna.plans ?? []).some((x: Row) => x.start)) || (c.online_until && Date.parse(c.online_until) > now))));
+  const look = !!s.look && !(now < s.look.students && kids.length && ((await db.from("obuna_free").select("id").in("child_id", kids.map((c) => c.id)).limit(1)).data ?? []).length);
   return {
+    look: look ? 1 : 0,
     way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
