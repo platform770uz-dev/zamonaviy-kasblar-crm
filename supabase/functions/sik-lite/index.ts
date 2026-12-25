@@ -1944,6 +1944,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     bear_name: () => apiBearName(user!, body),
     want_main: () => apiWantMain(user!, body),
     video: () => apiVideo(user!, body),
+    level_save: () => apiLevelSave(user!, body),
     lessons: async () => { need("owner", "admin", "teacher"); return await apiLessons(); },
     lesson: async () => { need("owner", "admin", "teacher"); return await apiLesson(body); },
     attend: async () => { need("owner", "admin", "teacher"); return await apiAttend(user!, body); },
@@ -2036,6 +2037,7 @@ async function apiState(user: Row, role: string | null) {
   const look = await hasLook(kids, s, now);
   const reels = s.reels && look && p ? await reelState(p, children, s) : null;
   return {
+    level_tests: await levelTests(children),
     look: look ? 1 : 0, reels, reels_on: s.reels && look ? 1 : 0,
     way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
@@ -2543,6 +2545,24 @@ async function apiVideo(user: Row, body: Row) {
     saved++;
   }
   return { saved };
+}
+// «Daraja testi»: the results of the open students of the course; null while it is off or the family has no student
+async function levelTests(children: Row[]): Promise<Row | null> {
+  const ids = children.filter((c) => c.status === "student" && c.open).map((c) => c.id);
+  return ids.length ? (await db.rpc("sik_levels_of", { p_ids: ids })).data ?? null : null;
+}
+// «Daraja testi» at home: the parent's own child, math and logic only (the blogging part is the teacher's). The card in
+// the app is shown while sik_settings.levels.on; the database refuses a result when it is off.
+async function apiLevelSave(user: Row, body: Row) {
+  const c = await ownChild(user, body.child), part = String(body.part ?? "");
+  if (!["math", "iq"].includes(part)) throw new HttpError(400, "part");
+  const p = { p_child: c.id, p_legacy: null, p_part: part, p_step: intIn(body.step, 1, 5), p_detail: { items: body.items, gaps: body.gaps, sec: body.sec }, p_place: "home", p_by: user.id };
+  const out = dryOut();
+  if (out) { out.push({ method: "level", ...p }); return { levels: {} }; }
+  const { data, error } = await db.rpc("sik_level_put", p);
+  if (error) throw new Error(`level ${error.code}`);
+  if (data !== "ok") throw new HttpError(data === "limit" ? 429 : 400, String(data));
+  return { levels: ((await db.rpc("sik_levels_of", { p_ids: [c.id] })).data ?? {})[c.id] ?? {} };
 }
 async function apiHistory(user: Row, body: Row) {
   const c = await ownChild(user, body.child);

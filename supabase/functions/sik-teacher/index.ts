@@ -283,6 +283,12 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
   if (!internal && !ORIGINS.has(origin)) throw new HttpError(403, "origin");
   const raw = await req.text();
   if (raw.length > 20000) throw new HttpError(413, "size");
+  // a child's phone in class: the key of the QR code instead of Telegram (level_open, level_put); nothing else opens by it
+  if (action === "level_open" || action === "level_put") {
+    let b: Row = {};
+    try { b = raw ? JSON.parse(raw) : {}; } catch { throw new HttpError(400, "json"); }
+    return json({ ok: true, ...(await levelByKey(action, b && typeof b === "object" ? b : {})) }, 200, origin);
+  }
   let me: Who;
   let from: "teacher_bot" | "sik" = TEACHER_TOKEN ? "teacher_bot" : "sik"; // which bot opened the page
   const as = Number(req.headers.get("x-selftest-as"));
@@ -312,6 +318,10 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     take_kid: async () => { teacher(); return await apiTakeKid(me, body); },
     // the owner may invite a waiting Tez aytish student too (for the student's teacher); new families are the teachers'
     invite_kid: async () => { if (me.role === "owner" && !text(body.legacy, 40)) teacher(); return await apiInviteKid(me, body); },
+    // «Daraja testi»: blogging, math and IQ of every student
+    levels: async () => ({ kids: await levelKids(me) }),
+    level_save: () => apiLevelSave(me, body),
+    level_link: () => apiLevelLink(me),
     // the lessons, «Keldi» and the report after a trial lesson: sik-lite does them, asked as this teacher
     lessons: () => sikProxy(me, "lessons", {}),
     lesson: () => sikProxy(me, "lesson", { id: String(body.id ?? "") }),
@@ -430,10 +440,11 @@ async function apiState(me: Who, from: string) {
   const nowMs = Date.now();
   const mine = { id: me.id, name: me.name, role: me.role };
   const bots = { from, bot: (await teacherBot()) ?? BOT, teacher_bot: await teacherBot(), parents_bot: BOT };
-  if (me.role === "owner") return { me: mine, pct: await pctNow(), money: { ...NO_MONEY }, students: [], lessons: [], waiting: [], invites: [], ...bots, now: iso(nowMs) };
+  const levels = await levelsOn();
+  if (me.role === "owner") return { levels, me: mine, pct: await pctNow(), money: { ...NO_MONEY }, students: [], lessons: [], waiting: [], invites: [], ...bots, now: iso(nowMs) };
   const [links, money, pct, lessons, waiting, invites] = await Promise.all([linksOf(me.id), moneyOf(me.id, nowMs), pctNow(), lessonsOf(me.id, nowMs), legacyWaiting(me.id), invitesOf(me.id, nowMs)]);
   return {
-    me: mine, pct, money, students: await studentViews(links, nowMs), lessons,
+    levels, me: mine, pct, money, students: await studentViews(links, nowMs), lessons,
     waiting: await withInvites(waiting, nowMs), invites, ...bots, now: iso(nowMs),
   };
 }
@@ -540,6 +551,95 @@ async function pointsOf(ids: string[]): Promise<Map<string, number>> {
   const { data, error } = await db.rpc("sik_totals", { p_ids: ids, p_since: iso(monthStart(Date.now())) });
   if (error) throw new Error(`totals ${error.code}`);
   return new Map((data ?? []).map((r: Row) => [String(r.child_id), Number(r.points) || 0]));
+}
+
+// ---------- «Daraja testi» ----------
+// The owner, 2026-12-25: the teacher tests every student in his cabinet (blogging, math, IQ). The page is mashq/daraja.js of
+// the Mini App, the results are sik_levels; it all works while sik_settings.levels.on. A teacher sees his own students and
+// the Tez aytish students of his group who wait for their parents, the owner sees everybody with the teacher's name.
+const LEVEL_HOURS = 4, LEVEL_PAGE = "https://platform770uz-dev.github.io/yba-public-miniapp/daraja/";
+let levelMemo: { at: number; on: boolean } | null = null;
+async function levelsOn(): Promise<boolean> {
+  if (levelMemo && Date.now() - levelMemo.at < 15000) return levelMemo.on;
+  const { data } = await db.rpc("sik_levels_on"); // no answer or no such function = off: the page is as before
+  levelMemo = { at: Date.now(), on: data === true };
+  return levelMemo.on;
+}
+const sha = async (s: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))));
+type LevelKid = { id: string; legacy: boolean; name: string; age: number | null; levels: Row; teacher?: string };
+async function levelKids(me: { id: number; role: string }): Promise<LevelKid[]> {
+  if (!(await levelsOn())) throw new HttpError(400, "off");
+  const boss = me.role === "owner";
+  let ql = db.from("sik_teacher_students").select("child_id,teacher_id").limit(1000);
+  let qw = db.from("sik_legacy_students").select("legacy_id,name,age,age_guessed,teacher_id").is("child_id", null).eq("active", true).limit(300);
+  if (!boss) { ql = ql.eq("teacher_id", me.id); qw = qw.eq("teacher_id", me.id); }
+  const [{ data: links, error: e1 }, { data: wait, error: e2 }, { data: staff }] = await Promise.all([ql, qw, boss ? db.from("sik_staff").select("telegram_id,name") : Promise.resolve({ data: [] as Row[] })]);
+  if (e1 ?? e2) throw new Error(`levels ${(e1 ?? e2)!.code}`);
+  const ids = (links ?? []).map((l: Row) => String(l.child_id));
+  const [kids, guessed] = await Promise.all([byIds("sik_children", "id,name,age,status", "id", ids), byIds("sik_legacy_students", "child_id,age_guessed", "child_id", ids)]);
+  const noAge = new Set(guessed.filter((g) => g.age_guessed === true).map((g) => String(g.child_id)));
+  const teacherOf = new Map((links ?? []).map((l: Row) => [String(l.child_id), Number(l.teacher_id)])), names = new Map((staff ?? []).map((s: Row) => [Number(s.telegram_id), text(s.name, 60)]));
+  const age = (v: unknown) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  const list: LevelKid[] = [
+    ...kids.filter((k) => k.status !== "left").map((k) => ({ id: String(k.id), legacy: false, name: text(k.name, 80) || "Ismsiz", age: noAge.has(String(k.id)) ? null : age(k.age), levels: {}, ...(boss ? { teacher: names.get(teacherOf.get(String(k.id))!) || "" } : {}) })),
+    ...(wait ?? []).map((k: Row) => ({ id: String(k.legacy_id), legacy: true, name: text(k.name, 80) || "Ismsiz", age: k.age_guessed === true ? null : age(k.age), levels: {}, ...(boss ? { teacher: names.get(Number(k.teacher_id)) || "" } : {}) })),
+  ];
+  if (!list.length) return list;
+  const { data, error } = await db.rpc("sik_levels_of", { p_ids: list.map((k) => k.id) });
+  if (error) throw new Error(`levels ${error.code}`);
+  for (const k of list) k.levels = (data ?? {})[k.id] ?? {};
+  // the students of the course first, those who wait for their parents after them
+  return list.sort((a, b) => Number(a.legacy) - Number(b.legacy) || a.name.localeCompare(b.name));
+}
+async function levelPut(kid: LevelKid, body: Row, by: number): Promise<Row> {
+  const part = String(body.part ?? ""), step = Number(body.step);
+  const p = {
+    p_child: kid.legacy ? null : kid.id, p_legacy: kid.legacy ? kid.id : null, p_part: part, p_step: Number.isInteger(step) ? step : null,
+    p_detail: part === "blog" ? { marks: body.marks ?? null, note: text(body.note, 200) } : { items: body.items ?? null, gaps: body.gaps ?? [], sec: body.sec ?? 0 }, p_place: "class", p_by: by,
+  };
+  const out = dryOut();
+  if (out) { out.push({ method: "level", ...p }); return { levels: kid.levels }; }
+  const { data, error } = await db.rpc("sik_level_put", p);
+  if (error) throw new Error(`level ${error.code}`);
+  if (data !== "ok") throw new HttpError(data === "limit" ? 429 : 400, String(data));
+  const { data: now } = await db.rpc("sik_levels_of", { p_ids: [kid.id] });
+  return { levels: (now ?? {})[kid.id] ?? {} };
+}
+async function apiLevelSave(me: Who, body: Row): Promise<Row> {
+  const id = String(body.child ?? body.legacy ?? ""), kid = (await levelKids(me)).find((k) => k.id === id);
+  if (!kid) throw new HttpError(404, "child"); // not his student
+  return await levelPut(kid, body, me.id);
+}
+// The key of one lesson for the children's phones: 32 letters, kept only as a hash, a few hours long.
+async function apiLevelLink(me: Who): Promise<Row> {
+  if (!(await levelsOn())) throw new HttpError(400, "off");
+  const key = hex(crypto.getRandomValues(new Uint8Array(16)));
+  if (!dryOut()) {
+    await db.from("sik_level_links").delete().lt("expires_at", iso(Date.now() - DAY));
+    const { error } = await db.from("sik_level_links").insert({ key_hash: await sha(key), teacher_id: me.id, expires_at: iso(Date.now() + LEVEL_HOURS * HOUR) });
+    if (error) throw new Error(`level link ${error.code}`);
+  }
+  return { url: `${LEVEL_PAGE}#k=${key}`, hours: LEVEL_HOURS };
+}
+// A child's phone: first names only (with the first letter of the surname when two are the same), no results, no blogging marks.
+async function levelByKey(action: string, body: Row): Promise<Row> {
+  const key = String(body.k ?? "");
+  if (!/^[0-9a-f]{32}$/.test(key) || !(await levelsOn())) throw new HttpError(403, "link");
+  const { data: l, error } = await db.from("sik_level_links").select("teacher_id,expires_at").eq("key_hash", await sha(key)).maybeSingle();
+  if (error) throw new Error(`level key ${error.code}`);
+  if (!l || Date.parse(String(l.expires_at)) < Date.now()) throw new HttpError(403, "link");
+  const { who } = await whoIs(Number(l.teacher_id)); // a teacher who was removed takes his codes with him
+  if (!who) throw new HttpError(403, "link");
+  const kids = await levelKids(who);
+  if (action === "level_open") {
+    const first = (k: LevelKid) => k.name.split(" ")[0];
+    return { kids: kids.map((k) => ({ id: k.id, name: kids.filter((x) => first(x) === first(k)).length > 1 ? `${first(k)} ${(k.name.split(" ")[1] ?? "").slice(0, 1)}`.trim() : first(k), age: k.age, done: !!(k.levels.math?.class && k.levels.iq?.class) })) };
+  }
+  const kid = kids.find((k) => k.id === String(body.kid ?? ""));
+  if (!kid) throw new HttpError(404, "kid");
+  if (!["math", "iq"].includes(String(body.part))) throw new HttpError(400, "part");
+  await levelPut(kid, body, who.id);
+  return { saved: true };
 }
 
 // ---------- the owner ----------
