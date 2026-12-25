@@ -57,6 +57,12 @@ const LIVE = ["pending_payment", "check_sent", "paid", "attended", "no_show", "c
 const PAID = ["paid", "attended", "no_show", "converted"];
 const SHORT_DESCRIPTION = "Super Intellekt Kids: bloging, matematika va tez aytish. Super Ayiq har kuni o‘sadi!";
 const DESCRIPTION = "Farzandingizning Super Ayiq’i: har kuni 1 ta tez aytish — ayiqcha o‘sadi, ball yig‘iladi. Sinov paketi 99 000 so‘m: markazda ochiq dars + 48 soat ilova. Ro‘yxatdan o‘tish 1 daqiqa.";
+// The official face of the bot (owner, 2026-12-25): the text over START, the line in the profile and the logo of SUPER AYIQ
+const FACE = {
+  short: "SUPER AYIQ rasmiy boti. Farg‘ona, Qirgulidagi bolalar uchun blogerlik va matematika kursi. superayiq.uz",
+  about: (som: string) => `SUPER AYIQ rasmiy boti 🐻\n\nFarg‘ona, Qirgulidagi 7–15 yoshli bolalar uchun blogerlik va matematika kursi.\n\n1 oy ${som} so‘m:\n🎬 blogerlik video darslari\n➗ har kuni 5 daqiqa matematika\n🎙 tez aytish mashqlari\n🏫 markazda 1 ta demo dars\n\nBoshlash uchun START ni bosing 👇`,
+  logo: APP_URL.replace("sik-lite/", "yol/logo.jpg"),
+};
 
 // The first REST calls of a freshly started instance are sometimes refused with 401 (PGRST303). A refused call
 // never ran, so one retry is safe for reads and writes alike.
@@ -176,7 +182,7 @@ async function route(req: Request, url: URL, origin: string): Promise<Response> 
     if (url.searchParams.has("obuna")) return await obunaHook(req);
     if (url.searchParams.has("tick") || url.searchParams.has("setup")) {
       if (!(await isInternal(req))) throw new HttpError(403, "forbidden");
-      const result = url.searchParams.has("tick") ? await tick() : await setup(url.searchParams.get("setup") === "1");
+      const result = url.searchParams.has("tick") ? await tick() : url.searchParams.has("face") ? await face(url.searchParams.get("face") === "1") : await setup(url.searchParams.get("setup") === "1");
       const out = dryOut();
       return json({ ...result, ...(out ? { out } : {}) });
     }
@@ -941,15 +947,17 @@ async function welcome(p: Row) {
   const price = await priceFor(p, s);
   if (s.start && p.source !== "kv") return await send(p.telegram_id, [
     "Assalomu alaykum! 👋",
-    `<b>Super Ayiq</b>: ${s.start.days} kun onlayn mashq va markazda 1 ta demo dars — <b>${sum(startPrice(p, s))} so‘m</b>.`,
+    "Bu <b>SUPER AYIQ</b> rasmiy boti. Biz Farg‘ona, Qirgulida 7–15 yoshli bolalarga blogerlik va matematika o‘rgatamiz.",
     "",
-    "🎬 Video darslar va testlar",
-    "🎙 Tez aytishlar, ustoz ovozi bilan",
-    "🧩 Bolalar uchun IQ test",
-    "🏫 Demo dars: shanba yoki yakshanba, 15:30",
+    `<b>${sum(startPrice(p, s))} so‘mga</b> farzandingiz ${s.start.days} kun davomida:`,
     "",
-    "To‘lov faqat Payme orqali. To‘lovdan keyin hammasi shu zahoti ochiladi 👇",
-  ].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")], [cb("🔢 Menda kod bor", "CODE")]]));
+    "🎬 blogerlik video darslarini ko‘radi (hozir 1-dars tayyor)",
+    "➗ har kuni 5 daqiqa matematika ishlaydi",
+    "🎙 tez aytish bilan nutqini mashq qiladi",
+    "🏫 markazga 1 ta demo darsga keladi: shanba yoki yakshanba, 15:30",
+    "",
+    "Avval bepul sinab ko‘ring, to‘lov keyin, faqat Payme orqali 👇",
+  ].join("\n"), inline([[app("🐻 Bepul boshlash")]])); // a code from the centre works when typed in the chat
   const text = [
     "Assalomu alaykum! 👋",
     "<b>Super Intellekt Kids</b> — farzandingiz uchun bloging, matematika va tez aytish.",
@@ -1846,6 +1854,31 @@ async function setup(apply: boolean) {
   const short = await tg("getMyShortDescription", {});
   if (short.ok && !short.result?.short_description) await tg("setMyShortDescription", { short_description: SHORT_DESCRIPTION });
   return { ...status, setWebhook: !!hook.ok, commands: !!cmds.ok, menuButton: !!menu.ok };
+}
+
+// What Telegram shows of the bot before START: its name, texts and picture. Read only; with apply the texts and the logo are set,
+// and what stood there before is kept once in sik_settings.face_before.
+async function face(apply: boolean) {
+  const read = async () => {
+    const [name, about, short, me] = await Promise.all([tg("getMyName", {}), tg("getMyDescription", {}), tg("getMyShortDescription", {}), tg("getMe", {})]);
+    const photos = me.ok ? await tg("getUserProfilePhotos", { user_id: me.result.id, limit: 1 }) : null;
+    return { username: me.result?.username ?? null, name: name.result?.name ?? null, about: about.result?.description ?? null, short: short.result?.short_description ?? null, photos: photos?.result?.total_count ?? null };
+  };
+  const before = await read();
+  if (!apply || !TOKEN || dryOut()) return { ok: !!TOKEN, before };
+  const { data: kept } = await db.from("sik_settings").select("key").eq("key", "face_before").maybeSingle();
+  if (!kept) await setSetting("face_before", before);
+  const s = await settings();
+  const about = await tg("setMyDescription", { description: FACE.about(sum(s.start?.som ?? s.prices.price)) }), short = await tg("setMyShortDescription", { short_description: FACE.short });
+  let photo: Row = { ok: false, description: "no file" };
+  const img = await fetch(FACE.logo, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+  if (img?.ok) {
+    const f = new FormData();
+    f.append("photo", JSON.stringify({ type: "static", photo: "attach://logo" }));
+    f.append("logo", new Blob([await img.arrayBuffer()], { type: "image/jpeg" }), "logo.jpg");
+    photo = await fetch(`https://api.telegram.org/bot${TOKEN}/setMyProfilePhoto`, { method: "POST", body: f, signal: AbortSignal.timeout(20000) }).then((r) => r.json()).catch(() => ({ ok: false, description: "network" }));
+  }
+  return { ok: !!about.ok && !!short.ok && !!photo.ok, about: about.description ?? "set", short: short.description ?? "set", photo: photo.description ?? "set", before, after: await read() };
 }
 
 // ---------- Mini App API ----------
