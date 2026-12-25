@@ -79,6 +79,7 @@ type Settings = {
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string } | null; // the first month's price for new families until a date (obuna_settings)
+  way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
   start: { som: number; days: number; free: boolean } | null; // «Onlayn oy»: what a new family is offered at once (obuna_settings.start_som)
   operator: string; // the Telegram username behind «O‘z vaqtim»
   referral: { inviter_coins: number; friend_discount: number };
@@ -221,7 +222,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -231,6 +232,7 @@ async function settings(): Promise<Settings> {
     discounts: Array.isArray(m.discounts) ? m.discounts : [],
     first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: String(ob.first_until) } : null,
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
+    way: ob?.start_way === true,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
     referral: { inviter_coins: Number(m.referral?.inviter_coins ?? 500), friend_discount: Number(m.referral?.friend_discount ?? 20000) },
     bot: m.bot && typeof m.bot === "object" ? m.bot : {},
@@ -1922,6 +1924,8 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     notices_read: () => apiNoticesRead(user!),
     money: () => apiMoney(user!),
     coins_to_money: () => apiCoinsToMoney(user!, body),
+    way_step: () => apiWayStep(user!, body),
+    way_items: () => apiWayItems(body),
     obuna_order: () => apiObunaOrder(user!, body),
     obuna_state: () => apiObunaState(user!, body),
     obuna_list: async () => { need("owner", "admin"); return await apiObunaList(); },
@@ -1970,12 +1974,16 @@ async function apiState(user: Row, role: string | null) {
     db.from("sik_notices").select("id", { count: "exact", head: true }).eq("parent_id", user.id).is("read_at", null).then((r: Row) => r.count ?? 0),
     db.from("sik_payments").select("id,purpose,amount,method,created_at").eq("parent_id", user.id).eq("status", "pending").order("created_at").then((r: Row) => r.data ?? []),
   ]) : [0, 0, []];
+  const start = s.start && !role && !kids.length && p?.source !== "kv" ? { ...s.start, som: startPrice(p, s) } : null;
+  // «Yo‘l» is for the same families only: nobody signed up yet, signed up and not paid, or in the paid online month
+  const onWay = s.way && !!(start || (!role && children.some((c: Row) => (c.obuna?.fresh && (c.obuna.plans ?? []).some((x: Row) => x.start)) || (c.online_until && Date.parse(c.online_until) > now))));
   return {
+    way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
     card: s.card, price: p ? await priceFor(p, s) : s.prices.price,
     // «Onlayn oy»: what a parent without a child here sees at once (staff and the parents who came for receipts do not)
-    start: s.start && !role && !kids.length && p?.source !== "kv" ? { ...s.start, som: startPrice(p, s) } : null, start_free: !!s.start?.free, operator: s.operator || null,
+    start, start_free: !!s.start?.free, operator: s.operator || null,
     center: s.center, prices: s.prices, bot: s.bot.username ?? null, levels: LEVELS, level_names: LEVEL_NAMES,
     coin_som: COIN_SOM, discount_max_pct: DISCOUNT_MAX_PCT, month_cap: Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100),
     now: iso(now), today: tday(now),
@@ -2022,6 +2030,19 @@ async function apiRedeem(user: Row, body: Row) {
   }
   await redeemInvite(p, code);
   return { redeemed: true };
+}
+// «Yo‘l»: which steps a new family reached (once each) and how the tasks are answered (no name, no id)
+const WAY_STEPS = ["open", "reel", "age", "q1", "q2", "q3", "offer", "early", "film", "name", "level"];
+async function apiWayStep(user: Row, body: Row) {
+  const step = String(body.step ?? "");
+  if (!WAY_STEPS.includes(step)) throw new HttpError(400, "step");
+  if ((await settings()).way && !dryOut()) await db.from("sik_way").upsert({ parent_id: user.id, step }, { onConflict: "parent_id,step", ignoreDuplicates: true });
+  return {};
+}
+async function apiWayItems(body: Row) {
+  const items = (Array.isArray(body.items) ? body.items : []).slice(0, 12).filter((x: unknown) => Array.isArray(x) && /^[a-e]q?\d{1,2}$/.test(String(x[0])) && Number(x[1]) >= 1 && Number(x[1]) <= 5).map((x: Row) => [String(x[0]), Math.trunc(Number(x[1])), x[2] ? 1 : 0]);
+  if (items.length && (await settings()).way && !dryOut()) await db.rpc("sik_way_answers", { p_items: items });
+  return {};
 }
 async function apiSlots(user: Row, role: string | null) {
   const slots = (await openLessons()).map((l) => ({ id: l.id, starts_at: l.starts_at, duration_min: l.duration_min, free: l.free, title: l.title }));
