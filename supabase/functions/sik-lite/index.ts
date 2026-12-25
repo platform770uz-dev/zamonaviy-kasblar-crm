@@ -335,7 +335,14 @@ async function apiObunaState(user: Row, body: Row) {
   const st = (await obunaStates([c.id]))[c.id] ?? null;
   // a paid online month: the child is on a trial, outside the rules above, and the window waits for this answer
   const { data: now } = st?.phase === "off" ? await db.from("sik_children").select("status,online_until").eq("id", c.id).maybeSingle() : { data: null };
-  if (now?.status === "trial" && now.online_until && Date.parse(now.online_until) > Date.now()) return { obuna: { phase: "paid", open: true, until: now.online_until, start: true } };
+  if (now?.status === "trial" && now.online_until && Date.parse(now.online_until) > Date.now()) {
+    if (await liveBookingOf(c.id)) { // a seat chosen before the payment becomes his at once, not at the next round
+      const p = await parentOf(user.id), cfg = await settings();
+      const used = p ? await useBalance(p, cfg) : null;
+      if (p && used?.paid.length) await balanceNews(p, used, cfg);
+    }
+    return { obuna: { phase: "paid", open: true, until: now.online_until, start: true } };
+  }
   return { obuna: st };
 }
 // Staff: who is paid up to when.
@@ -937,7 +944,7 @@ async function welcome(p: Row) {
     "🧩 Bolalar uchun IQ test",
     "🏫 Demo dars: shanba yoki yakshanba, 15:30",
     "",
-    "To‘lov Payme orqali: ilova, QR kod yoki karta. To‘lovdan keyin hammasi shu zahoti ochiladi 👇",
+    "To‘lov faqat Payme orqali. To‘lovdan keyin hammasi shu zahoti ochiladi 👇",
   ].join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")], [cb("🔢 Menda kod bor", "CODE")]]));
   const text = [
     "Assalomu alaykum! 👋",
@@ -1096,15 +1103,8 @@ async function paymentInfo(p: Row, b: Row, lesson: Row | null) {
   if (lesson) lines.push(`📅 ${fmtWhen(lesson.starts_at)}`);
   if (s.center.address) lines.push(`📍 ${esc(s.center.address)}`);
   lines.push("", `💳 To‘lov: <b>${sum(price)} so‘m</b>${n > 1 ? ` · ${n} ta farzand uchun jami <b>${sum(price * n)} so‘m</b>` : ""}`);
-  if (s.card.number) {
-    lines.push(`Karta: <code>${esc(s.card.number)}</code>`);
-    if (s.card.holder) lines.push(`Egasi: ${esc(s.card.holder)}`);
-    lines.push("", "To‘lov qilgach, chek skrinshotini shu chatga yuboring 📸");
-  } else {
-    lines.push("Karta raqami tez orada shu yerga yuboriladi.");
-    await ownersAlert("⚠️ <b>Super Intellekt Kids</b>: karta raqami kiritilmagan — ota-onalar to‘lov qila olmayapti.\nBot → «Boshqaruv» → «Sozlamalar».", `nocard:${new Date().toISOString().slice(0, 13)}`);
-  }
-  return await send(p.telegram_id, lines.join("\n"), inline([[cb("➕ Yana bir farzandni yozish", "NEW")], [cb("🔁 Boshqa kunni tanlash", `RS:${b.code}`)]]));
+  lines.push("", "To‘lov ilovada, Payme orqali. To‘lov o‘tishi bilan joy sizniki 👇");
+  return await send(p.telegram_id, lines.join("\n"), inline([[app("💳 Payme orqali to‘lash")], [cb("➕ Yana bir farzandni yozish", "NEW")], [cb("🔁 Boshqa kunni tanlash", `RS:${b.code}`)]]));
 }
 
 // ---------- card payments with a check (the Mini App or the bot chat) ----------
@@ -1208,7 +1208,7 @@ async function onCheck(p: Row, m: Row) {
   const due = await dueBookings(p.telegram_id);
   if (!due.length) {
     const { data: waiting } = await db.from("sik_payments").select("id").eq("parent_id", p.telegram_id).eq("status", "pending").limit(1);
-    return await send(p.telegram_id, waiting?.length ? "Chekingiz tekshirilmoqda — biroz kuting 🙏" : "Hozir to‘lov kutilayotgan yozuv yo‘q. O‘qish uchun to‘lov — ilovada: «Hamyon» → «To‘ldirish».", inline([[app("💼 Hamyon", "#wallet")]]));
+    return await send(p.telegram_id, waiting?.length ? "Chekingiz tekshirilmoqda — biroz kuting 🙏" : "To‘lov faqat ilovada, Payme orqali qabul qilinadi. Chek yuborish shart emas 👇", inline([[app("💳 Ilovada to‘lash")]]));
   }
   const pay = await newPayment(p, "trial", due, { source: "chat", file_id: fileId, file_kind: kind });
   await send(p.telegram_id, "🙏 Rahmat! Chek tekshirilmoqda — odatda 30 daqiqagacha. Tasdiqlangach, shu yerga xabar keladi va Super Ayiq uyg‘onadi.");
@@ -1265,8 +1265,8 @@ async function decidePayment(id: string, ok: boolean, by: number, byName: string
       Object.assign(b, patch);
       await crmBooking(b, p, lessons[b.lesson_id] ?? null);
     }
-    await send(pay.parent_id, `😔 To‘lov tasdiqlanmadi — kartaga mablag‘ tushgani ko‘rinmadi. Chekni tekshirib, qayta yuboring.${bs.length ? " Joy yana 2 soat saqlanadi." : ""}`, inline([[app("💳 Qayta yuborish", pay.purpose === "trial" ? "" : "#wallet")]]));
-    await notice(pay.parent_id, "payment_rejected", "To‘lov tasdiqlanmadi", `${sum(amount)} so‘m: kartaga mablag‘ tushgani ko‘rinmadi. Chekni tekshirib, qayta yuboring.`, { amount });
+    await send(pay.parent_id, `😔 To‘lov tasdiqlanmadi — kartaga mablag‘ tushgani ko‘rinmadi. To‘lovni ilovada Payme orqali qiling.${bs.length ? " Joy yana 2 soat saqlanadi." : ""}`, inline([[app("💳 Payme orqali to‘lash")]]));
+    await notice(pay.parent_id, "payment_rejected", "To‘lov tasdiqlanmadi", `${sum(amount)} so‘m: kartaga mablag‘ tushgani ko‘rinmadi. To‘lovni Payme orqali qiling.`, { amount });
   }
   const caption = `${await payCaption(p, pay)}\n\n${ok ? (cash ? "✅ Pul qabul qilindi" : "✅ Tasdiqlandi") : "❌ Rad etildi"} — ${esc(byName)}, ${fmtShort(at)}${receipt ? ` · Kvitansiya №${kvNo(receipt.number)}` : ""}`;
   await closeStaffMessages(pay, caption);
@@ -1363,7 +1363,7 @@ async function showMenu(p: Row) {
     if (b.status === "pending_payment" && b.hold_until) st += ` (${fmtTime(b.hold_until)} gacha)`;
     if (b.want_main_at && b.status !== "converted") st += " · asosiy kursga ariza berilgan";
     lines.push(`📅 ${esc(b.child_name)}${b.lesson ? ` — ${fmtWhen(b.lesson.starts_at)}` : ""}`, `    ${st}`);
-    if (b.status === "pending_payment") rows.push([cb(`💳 ${b.child_name}: to‘lov ma’lumoti`, `PI:${b.code}`)]);
+    if (b.status === "pending_payment") rows.push([app(`💳 ${b.child_name}: Payme orqali to‘lash`)]);
     if (canMove(b, now)) rows.push([cb(`🔁 ${b.child_name}: darsni ko‘chirish`, `RS:${b.code}`)]);
     if (["attended", "no_show"].includes(b.status) && !b.want_main_at) rows.push([cb(`✅ ${b.child_name}: asosiy kursga yozilish`, `MAIN:${b.code}`)]);
     if (b.status === "expired") rows.push([cb(`🔄 ${b.child_name}: qayta band qilish`, `RB:${b.code}`)]);
@@ -1472,7 +1472,7 @@ async function redeemInvite(p: Row, code: string) {
     const until = made.map((x) => x.child.access_until).filter(Boolean).sort().pop();
     return await send(p.telegram_id, [`✅ Xush kelibsiz, ${esc(parentName(p))}!`, `<b>${names}</b> — Super Intellekt Kids oilasida.`, lesson ? `📅 Sinov darsi: ${fmtWhen(lesson.starts_at)}` : "", "", `🐻 Super Ayiq uyg‘ondi! Har kuni 1 ta tez aytish — ayiqcha o‘sadi.${until ? ` Ilova ${fmtWhen(until)} gacha ochiq.` : ""}`].filter((x) => x !== "").join("\n"), inline([[app("🐻 Super Ayiq’ni ochish")]]));
   }
-  return await send(p.telegram_id, `✅ Xush kelibsiz, ${esc(parentName(p))}! <b>${names}</b> ro‘yxatga olindi.\n${made[0].b ? "📅 Joy band qilindi — to‘lov va chek ilovada." : "📅 Sinov darsi kuni va to‘lov — ilovada."}`, inline([[app("🐻 Super Ayiq’ni ochish")]]));
+  return await send(p.telegram_id, `✅ Xush kelibsiz, ${esc(parentName(p))}! <b>${names}</b> ro‘yxatga olindi.\n${made[0].b ? "📅 Joy band qilindi — to‘lov ilovada, Payme orqali." : "📅 Sinov darsi kuni va to‘lov — ilovada."}`, inline([[app("🐻 Super Ayiq’ni ochish")]]));
 }
 
 // A teacher's invitation (sik-teacher «+ O‘quvchi», owner 2026-11-30): the children are his students at once — Super
@@ -1630,12 +1630,12 @@ async function tick() {
       b.status = "expired";
       out.expired++;
       await crmBooking(b, p, heldLessons[b.lesson_id] ?? null);
-      await send(p.telegram_id, `⌛ <b>${esc(b.child_name)}</b> uchun bron muddati tugadi va joy bo‘shatildi.\nTo‘lov qilgan bo‘lsangiz, chekni ilovada yoki shu yerga yuboring — tekshiramiz.`, inline([[app("🐻 Qayta band qilish")]]));
-      await notice(p.telegram_id, "lesson", "Bron muddati tugadi", `${b.child_name}: joy bo‘shatildi. To‘lov qilgan bo‘lsangiz, chekni yuboring.`, {}, b.child_id ?? null);
+      await send(p.telegram_id, `⌛ <b>${esc(b.child_name)}</b> uchun bron muddati tugadi va joy bo‘shatildi.\nYangi joyni ilovada band qilasiz, to‘lov Payme orqali.`, inline([[app("🐻 Qayta band qilish")]]));
+      await notice(p.telegram_id, "lesson", "Bron muddati tugadi", `${b.child_name}: joy bo‘shatildi. Yangi joyni ilovada band qilasiz.`, {}, b.child_id ?? null);
       await toOperators(`sik-unpaid:${b.id}`, p, `⭐ SIK: to‘lov qilmadi (bron muddati o‘tdi) · ${b.child_name}, ${b.child_age} yosh`);
     } else if (await claim(b.id, "hold1")) {
       out.hold1++;
-      await send(p.telegram_id, `⏳ <b>${esc(b.child_name)}</b> uchun joy yana 1 soat saqlanadi. To‘lov chekini yuborishni unutmang 📸`, inline([[cb("💳 To‘lov ma’lumoti", `PI:${b.code}`)]]));
+      await send(p.telegram_id, `⏳ <b>${esc(b.child_name)}</b> uchun joy yana 1 soat saqlanadi. To‘lov ilovada, Payme orqali.`, inline([[app("💳 Payme orqali to‘lash")]]));
     }
   }
 
@@ -1798,7 +1798,7 @@ async function tick() {
     }
     out.cash_stale = (out.cash_stale ?? 0) + 1;
     await closeStaffMessages(pay, `💵 Naqd to‘lov so‘rovi (${sum(Number(pay.amount))} so‘m) — 14 kun ichida tasdiqlanmadi, yopildi.`);
-    await notice(Number(pay.parent_id), "payment_rejected", "Naqd to‘lov so‘rovi yopildi", `${sum(Number(pay.amount))} so‘m: 14 kun ichida to‘lanmadi. Kerak bo‘lsa, yangi so‘rov yuboring.`, { amount: Number(pay.amount) });
+    await notice(Number(pay.parent_id), "payment_rejected", "Naqd to‘lov so‘rovi yopildi", `${sum(Number(pay.amount))} so‘m: 14 kun ichida to‘lanmadi. To‘lovni ilovada Payme orqali qilish mumkin.`, { amount: Number(pay.amount) });
   }
 
   // An invitation whose friend paid while the inviter had no child yet is rewarded later.
@@ -1981,8 +1981,9 @@ async function apiState(user: Row, role: string | null) {
     way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
-    card: s.card, price: p ? await priceFor(p, s) : s.prices.price,
+    card: null, price: p ? await priceFor(p, s) : s.prices.price,
     // «Onlayn oy»: what a parent without a child here sees at once (staff and the parents who came for receipts do not)
+    pay_start: p && s.start && !role ? { som: startPrice(p, s), days: s.start.days } : null, // the online month in Payme, also for a child with a seat waiting
     start, start_free: !!s.start?.free, operator: s.operator || null,
     center: s.center, prices: s.prices, bot: s.bot.username ?? null, levels: LEVELS, level_names: LEVEL_NAMES,
     coin_som: COIN_SOM, discount_max_pct: DISCOUNT_MAX_PCT, month_cap: Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100),
