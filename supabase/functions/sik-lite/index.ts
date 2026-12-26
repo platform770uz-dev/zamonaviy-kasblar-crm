@@ -954,7 +954,7 @@ async function welcome(p: Row) {
     "",
     `<b>${sum(startPrice(p, s))} so‘mga</b> farzandingiz ${s.start.days} kun davomida:`,
     "",
-    "🎬 blogerlik video darslarini ko‘radi (hozir 1-dars tayyor)",
+    "🎬 blogerlik video darslarini ko‘radi (hozir 2 ta dars tayyor)",
     "➗ har kuni 5 daqiqa matematika ishlaydi",
     "🎙 tez aytish bilan nutqini mashq qiladi",
     "🏫 markazga 1 ta demo darsga keladi: shanba yoki yakshanba, 15:30",
