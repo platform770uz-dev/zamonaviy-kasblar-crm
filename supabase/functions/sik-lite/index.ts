@@ -948,19 +948,23 @@ async function resumeOrMenu(p: Row) {
 async function welcome(p: Row) {
   const s = await settings();
   const price = await priceFor(p, s);
-  if (s.start && p.source !== "kv") return await send(p.telegram_id, [
-    "Assalomu alaykum! 👋",
-    "Bu <b>SUPER AYIQ</b> rasmiy boti. Biz Farg‘ona, Qirgulida 7–15 yoshli bolalarga blogerlik va matematika o‘rgatamiz.",
-    "",
-    `<b>${sum(startPrice(p, s))} so‘mga</b> farzandingiz ${s.start.days} kun davomida:`,
-    "",
-    "🎬 blogerlik video darslarini ko‘radi (hozir 2 ta dars tayyor)",
-    "➗ har kuni 5 daqiqa matematika ishlaydi",
-    "🎙 tez aytish bilan nutqini mashq qiladi",
-    "🏫 markazga 1 ta demo darsga keladi: shanba yoki yakshanba, 15:30",
-    "",
-    "Avval bepul sinab ko‘ring, to‘lov keyin, faqat Payme orqali 👇",
-  ].join("\n"), inline([[app("🐻 Bepul boshlash")]])); // a code from the centre works when typed in the chat
+  if (s.start && p.source !== "kv") {
+    // The first message of a new family (owner, 2026-12-27): one question, what is free, one button. The price is in the app
+    const caption = [
+      "Assalomu alaykum! 👋",
+      "",
+      "<b>Farzandingiz kamera oldida erkin gapira oladimi?</b>",
+      "",
+      "Bahodir kameradan qo‘rqadi. Farzandingiz unga yordam bersin, keyin birinchi video darsni ko‘rsin.",
+      "",
+      "Bu qadam va birinchi dars <b>bepul</b>, ro‘yxatdan o‘tish shart emas 👇",
+      "",
+      "SUPER AYIQ, Farg‘ona, 7–15 yosh",
+    ].join("\n"), keys = inline([[app("▶️ Bepul sinab ko‘rish")]]); // a code from the centre works when typed in the chat
+    const r = await tg("sendPhoto", { chat_id: p.telegram_id, photo: APP_URL.replace("sik-lite/", "yol/salom.jpg"), caption, parse_mode: "HTML", ...keys });
+    // the picture did not go: the same words without it. Not after a timeout, when the message may have arrived
+    return r.ok || r.description === "network" ? r : await send(p.telegram_id, caption, keys);
+  }
   const text = [
     "Assalomu alaykum! 👋",
     "<b>Super Intellekt Kids</b> — farzandingiz uchun bloging, matematika va tez aytish.",
