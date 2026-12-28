@@ -85,6 +85,7 @@ type Settings = {
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string | null; show: boolean } | null; // the first month's price for new families; until null = no last day (obuna_settings)
+  link: boolean; // ?start=tolov leads straight to the payment of the online month (obuna_settings.start_link)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
   reels: number; // «Oyning eng yaxshi roligi»: its prize in so'm, 0 = off (obuna_settings.start_reels, reel_som)
   look: { students: number } | null; // «Yagona ko‘rinish» and the math of the day (obuna_settings.start_look); the pupils of obuna_free get them from that moment on
@@ -230,7 +231,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,first_show,start_som,start_days,start_free,start_way,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,first_show,start_som,start_days,start_free,start_way,start_link,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -241,6 +242,7 @@ async function settings(): Promise<Settings> {
     first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null, show: ob.first_show === true } : null, // until null: no last day, until the owner ends it
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
+    link: ob?.start_link === true,
     reels: ob?.start_reels === true ? Number(ob.reel_som) || 0 : 0,
     look: ob?.start_look === true ? { students: ob.look_students_from ? Date.parse(ob.look_students_from) : 0 } : null,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
@@ -947,9 +949,40 @@ async function onStart(p: Row, payload: string) {
   if (/^f_\d{6}$/.test(payload)) return await redeemInvite(p, payload.slice(2));
   if (/^r_[A-Z0-9]{6}$/.test(payload)) await noteReferral(p, payload.slice(2));
   else if (payload && /^[\w-]{1,40}$/.test(payload) && !p.source) await saveParent(p, { source: payload });
+  const pay = /^tolov(?:_(\d{1,2})_([A-Za-z-]{2,30}))?$/.exec(payload);
+  if (pay && await payStart(p, Number(pay[1]) || 0, cleanName((pay[2] ?? "").replace(/-/g, " ")))) return;
   const role = await roleOf(p.telegram_id);
   if (role) await send(p.telegram_id, role === "owner" ? "📋 Siz egasiz: darslar, oilalar, tangalar va sozlamalar — «Boshqaruv»da." : "📋 «Boshqaruv»: darslar, davomat va hisobotlar.", inline([[app("📋 Boshqaruv", "#staff")]]));
   return await resumeOrMenu(p);
+}
+// The link the owner puts into a personal chat with a parent: ?start=tolov, or ?start=tolov_9_Laylo with the child's age and
+// name, so that nothing is typed. One message with the Payme button; without a child yet, the button opens the two questions
+// in the app. The order is the same as in the app (obuna_order), so the month opens and the price is kept in the same way.
+// false: this family has nothing to pay here (a student, a paid month, a check under review) and goes on as after /start.
+async function payStart(p: Row, age: number, name: string): Promise<boolean> {
+  const s = await settings();
+  if (!s.link || !s.start || await roleOf(p.telegram_id)) return false;
+  const kids = await childrenOf(p.telegram_id), fresh = kids.filter((c) => c.status === "new");
+  if (kids.some((c) => c.status === "student") || (kids.length && !fresh.length)) return false;
+  let c: Row | null = fresh.find((k) => name && k.name.toLowerCase() === name.toLowerCase()) ?? (fresh.length === 1 ? fresh[0] : null);
+  if (!kids.length && name && age >= 5 && age <= 17) {
+    c = await newChild(p.telegram_id, name, age);
+    if (!p.phone) await saveParent(p, { state: "app" });
+  }
+  let order: Row | null = null;
+  if (c) {
+    try { order = await obunaPay(c.id, null, "start", p.telegram_id, `https://t.me/${s.bot.username ?? "SuperIntellektBot"}`); }
+    catch (e) { if (e instanceof HttpError) return false; throw e; }
+  }
+  const first = s.first?.show && s.first.until && Date.parse(s.first.until) > Date.now() ? s.first : null;
+  await send(p.telegram_id, [
+    `💳 <b>${c ? `${esc(c.name)} uchun ` : ""}${s.start.days} kunlik onlayn mashq va markazda 1 ta demo dars</b>`,
+    `Narxi: <b>${sum(order?.som ?? startPrice(p, s))} so‘m</b>, bir martalik to‘lov.`,
+    ...(first ? ["", `<b>${fmtDay(iso(Date.parse(first.until!) - 60000))} kuni oxirigacha</b> to‘lasangiz, asosiy kursning birinchi oyi ${sum(s.prices.course_price)} emas, <b>${sum(first.som)} so‘m</b>.`] : []),
+    "",
+    order ? "To‘lov o‘tishi bilan ilova ochiladi va shu yerga xabar keladi 👇" : "Farzandingiz ismi va yoshini kiriting, keyin Payme ochiladi 👇",
+  ].join("\n"), inline(order ? [[{ text: "Payme orqali to‘lash", url: order.url }], [app("Avval ko‘rib chiqish", "#pay")]] : [[app("To‘lovga o‘tish", "#pay")]]));
+  return true;
 }
 async function resumeOrMenu(p: Row) {
   if (p.state && !["done", "code"].includes(p.state)) return await resume(p);
