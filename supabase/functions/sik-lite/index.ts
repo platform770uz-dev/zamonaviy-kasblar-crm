@@ -84,7 +84,7 @@ type Settings = {
   center: { address: string; landmark: string; map_url: string };
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
-  first: { som: number; until: string | null } | null; // the first month's price for new families; until null = no last day (obuna_settings)
+  first: { som: number; until: string | null; show: boolean } | null; // the first month's price for new families; until null = no last day (obuna_settings)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
   reels: number; // «Oyning eng yaxshi roligi»: its prize in so'm, 0 = off (obuna_settings.start_reels, reel_som)
   look: { students: number } | null; // «Yagona ko‘rinish» and the math of the day (obuna_settings.start_look); the pupils of obuna_free get them from that moment on
@@ -230,7 +230,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,start_som,start_days,start_free,start_way,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,first_show,start_som,start_days,start_free,start_way,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -238,7 +238,7 @@ async function settings(): Promise<Settings> {
     center: { address: String(m.center?.address ?? ""), landmark: String(m.center?.landmark ?? ""), map_url: String(m.center?.map_url ?? "") },
     prices: { price: Number(m.prices?.price) || 99000, course_price: Number(m.prices?.course_price) || 600000 },
     discounts: Array.isArray(m.discounts) ? m.discounts : [],
-    first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null } : null, // until null: no last day, until the owner ends it
+    first: Number(ob?.first_som) > 0 ? { som: Number(ob.first_som), until: ob.first_until ? String(ob.first_until) : null, show: ob.first_show === true } : null, // until null: no last day, until the owner ends it
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
     reels: ob?.start_reels === true ? Number(ob.reel_som) || 0 : 0,
@@ -605,7 +605,18 @@ async function claimChild(id: string, kind: string) {
 // How long the trial's money counts toward the first month: 48 hours after the lesson, and while the lower first month
 // of obuna_settings runs (owner, 2026-12-25: 201 000 instead of 381 000), until its end.
 // The first month's price runs without a last day: the 99 000 then counts at any time, not only for 48 hours.
-const noLastDay = (s: Settings) => !!s.first && !s.first.until;
+// With a last day (owner, 2026-12-28: until 31 December) it is the same for who paid the 99 000 in time: b.first_kept, put
+// on the bookings by markKept. When the question fails nobody loses his price or his money: the answer is «in time».
+const noLastDay = (s: Settings, b: Row | null = null) => !!s.first && (!s.first.until || b?.first_kept === true);
+async function markKept(bs: Row[], s: Settings): Promise<Row[]> {
+  const ids = [...new Set(bs.filter((b) => b.child_id).map((b) => String(b.child_id)))];
+  if (!s.first?.until || !ids.length) return bs;
+  const { data, error } = await db.rpc("obuna_first_kept_of", { p_children: ids });
+  if (error) console.error("first kept failed", error.code);
+  const kept = new Set((data ?? []).map((x: unknown) => String(x)));
+  for (const b of bs) b.first_kept = !!b.child_id && (!!error || kept.has(String(b.child_id)));
+  return bs;
+}
 async function creditEnd(until: number): Promise<string> {
   const { first } = await settings();
   return iso(first?.until && Date.parse(first.until) > Date.now() ? Math.max(until, Date.parse(first.until)) : until);
@@ -712,16 +723,17 @@ async function balanceNews(p: Row, r: { paid: Row[]; opened: Row[]; lessons: Rec
 
 // ---------- offer ----------
 // After a trial (b is a booking) the first month has the price of obuna_settings.first_som until its date, if it has one (owner,
-// 2026-12-25: 300 000, less the 99 000 paid, without a last day); otherwise the course price with the season discount.
+// 2026-12-25: 300 000, less the 99 000 paid, without a last day), and afterwards for who paid in time. When its date has passed,
+// everybody else has the full course price (owner, 2026-12-28); without such an offer, the course price with the season discount.
 function offer(s: Settings, b: Row, now = Date.now()) {
-  const first = b.id && s.first && s.first.som < s.prices.course_price && (!s.first.until || Date.parse(s.first.until) > now) ? s.first : null, open = !!first && !first.until;
-  const d = first ? null : s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
+  const first = b.id && s.first && s.first.som < s.prices.course_price && (noLastDay(s, b) || Date.parse(s.first.until!) > now) ? s.first : null, open = !!first && noLastDay(s, b);
+  const d = first || (b.id && s.first?.until) ? null : s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
   const after = first ? first.som : Math.round(s.prices.course_price * (100 - (d ? Math.max(0, Math.min(90, Number(d.pct) || 0)) : 0)) / 100);
   const pct = Math.round(100 - after * 100 / s.prices.course_price);
   const creditOk = b.status !== "converted" && PAID.includes(b.status) && (open || (!!b.credit_until && Date.parse(b.credit_until) > now)); // without a last day the 99 000 counts at any time
   const credit = creditOk ? s.prices.price : 0;
   const until = creditOk && !open ? iso(Math.min(Date.parse(b.credit_until), first?.until ? Date.parse(first.until) - 60000 : Infinity)) : null;
-  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first?.until ? iso(Date.parse(first.until) - 60000) : null };
+  return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first?.until && !open ? iso(Date.parse(first.until) - 60000) : null };
 }
 function offerText(o: ReturnType<typeof offer>) {
   const lines = ["🎁 <b>Asosiy kurs</b> — oyiga 8 dars (haftada 2 marta, 90 daqiqa):"];
@@ -1430,6 +1442,7 @@ async function wantMain(p: Row, b: Row) {
   if (b.status === "converted") return await send(p.telegram_id, "Farzandingiz allaqachon asosiy kursda 🎉");
   if (!PAID.includes(b.status)) return await send(p.telegram_id, "Avval sinov paketini to‘lang — keyin asosiy kursga yozilish mumkin.");
   const s = await settings();
+  await markKept([b], s);
   const o = offer(s, b);
   if (!b.want_main_at) {
     const at = new Date().toISOString();
@@ -1663,6 +1676,7 @@ async function tick() {
   // Paid trials whose Lite is open or closed less than a day ago (access_until = lesson end + 48 h).
   const { data: active } = await db.from("sik_bookings").select("*").in("status", ["paid", "attended", "no_show"]).gt("access_until", iso(now - 24 * 3600_000)).order("access_until").limit(500);
   const lessons = await lessonsById((active ?? []).map((b: Row) => b.lesson_id));
+  await markKept(active ?? [], s);
   for (const b of active ?? []) {
     const l = lessons[b.lesson_id];
     if (!l || l.status === "cancelled") continue;
@@ -1700,7 +1714,7 @@ async function tick() {
       const p = await parent(b.parent_id);
       if (p) { out.offer0++; await send(p.telegram_id, `${b.status === "attended" ? `🙏 ${esc(b.child_name)} sinov darsiga kelgani uchun rahmat!` : "🙏 Sinov darsi uchun rahmat!"} Taassurotlaringiz qanday?\n\n${offerText(offer(s, b))}`, offerButtons); }
     }
-    const left = b.credit_until && !noLastDay(s) ? Date.parse(b.credit_until) - now : -1; // no «12 hours left» while the price has no last day
+    const left = b.credit_until && !noLastDay(s, b) ? Date.parse(b.credit_until) - now : -1; // no «12 hours left» while the price has no last day
     if (end <= now && left > 0 && left <= 12 * 3600_000 && await claim(b.id, "offer12")) {
       const p = await parent(b.parent_id);
       if (p) { out.offer12++; await send(p.telegram_id, `⏳ <b>${esc(b.child_name)}</b> uchun ${sum(s.prices.price)} so‘m chegirma 12 soatdan keyin tugaydi.\n\n${offerText(offer(s, b))}`, offerButtons); }
@@ -1745,7 +1759,7 @@ async function tick() {
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).is("want_main_at", null).lt("credit_until", iso(now)).gt("credit_until", iso(now - 2 * DAY)).limit(200),
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).not("want_main_at", "is", null).lt("credit_until", iso(now - 14 * DAY)).gt("credit_until", iso(now - 16 * DAY)).limit(200),
   ]);
-  const trials = noLastDay(s) ? [] : [...(plain ?? []), ...(asked ?? [])];
+  const trials = noLastDay(s) ? [] : (await markKept([...(plain ?? []), ...(asked ?? [])], s)).filter((b) => !noLastDay(s, b));
   for (let i = 0; i < trials.length; i += 100) {
     const part = trials.slice(i, i + 100);
     const { data: done } = await db.from("sik_money").select("ref").in("ref", part.map((b: Row) => `trial:${b.id}`));
@@ -2018,7 +2032,7 @@ async function apiState(user: Row, role: string | null) {
   const children = [];
   const paid = await obunaStates(kids.filter((c) => c.status === "student" || c.status === "new").map((c) => c.id)); // new: the window for who has only signed up
   for (const c of kids) children.push(await childView(c, s, now, paid[c.id]));
-  const bookings = p ? (await parentBookings(user.id)).map((b) => ({
+  const bookings = p ? (await markKept(await parentBookings(user.id), s)).map((b) => ({
     code: b.code, child: b.child_name, child_id: b.child_id, status: b.status, hold_until: b.hold_until, access_until: b.access_until,
     lesson: b.lesson ? { starts_at: b.lesson.starts_at, duration_min: b.lesson.duration_min } : null,
     can_move: canMove(b, now), want_main: !!b.want_main_at, report: b.report?.ratings ? b.report : null,
@@ -2043,7 +2057,7 @@ async function apiState(user: Row, role: string | null) {
   return {
     level_tests: await levelTests(children),
     look: look ? 1 : 0, reels, reels_on: s.reels && look ? 1 : 0,
-    way: onWay ? { seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
+    way: onWay ? { ...(s.first?.show && s.first.until && Date.parse(s.first.until) > now && !children.some((c: Row) => c.online_until) ? { first: { som: s.first.som, course: s.prices.course_price, until: iso(Date.parse(s.first.until) - 60000) } } : {}), seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
     role, children, bookings, referral, money: { balance }, unread, pending,
     card: null, price: p ? await priceFor(p, s) : s.prices.price,
@@ -2656,7 +2670,9 @@ async function apiAttend(user: Row, body: Row) {
   const p = await parentOf(b.parent_id);
   if (p) {
     await crmBooking(b, p, b.lesson);
-    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until && !noLastDay(await settings()) ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
+    const s = await settings();
+    if (present) await markKept([b], s);
+    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until && !noLastDay(s, b) ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
     else if (await claim(b.id, "noshow")) {
       await send(p.telegram_id, `😔 <b>${esc(b.child_name)}</b> bugungi sinov darsida ko‘rinmadi.${b.access_until && Date.parse(b.access_until) > Date.now() ? ` Super Ayiq ${fmtWhen(b.access_until)} gacha ochiq.` : ""}\nOperatorimiz siz bilan bog‘lanadi.`);
       await notice(p.telegram_id, "lesson", "Darsda ko‘rinmadi", `${b.child_name}: bugungi sinov darsiga kelmadi. Operatorimiz bog‘lanadi.`, {}, b.child_id ?? null);
@@ -2693,8 +2709,9 @@ async function apiReport(user: Row, body: Row) {
   const p = await parentOf(b.parent_id);
   if (p) {
     await crmBooking(b, p, b.lesson);
-    const first = await claim(b.id, "report");
-    await send(p.telegram_id, reportText(b, await settings(), !first), inline([...(b.want_main_at || b.status === "converted" ? [] : [[cb("✅ Asosiy kursga yozilish", `MAIN:${b.code}`)]]), [app("🐻 Super Ayiq")]]));
+    const first = await claim(b.id, "report"), s = await settings();
+    await markKept([b], s);
+    await send(p.telegram_id, reportText(b, s, !first), inline([...(b.want_main_at || b.status === "converted" ? [] : [[cb("✅ Asosiy kursga yozilish", `MAIN:${b.code}`)]]), [app("🐻 Super Ayiq")]]));
     await notice(p.telegram_id, "report", `Ustoz bahosi: ${b.child_name}`, `Nutq ${ratings.nutq}/5 · kamera ${ratings.kamera}/5 · matematika ${ratings.matematika}/5${comment ? ` · «${comment}»` : ""}`, { ratings }, b.child_id ?? null);
     if (marking) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh`);
   }
