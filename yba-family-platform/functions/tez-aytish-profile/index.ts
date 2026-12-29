@@ -19,6 +19,9 @@
 //             teacher and the owner are never stopped, and lessons in the class do not depend on it
 //   set       { studentId, figure?: 'm' | 'f', color? } how the figure looks
 //   group     { groupId } staff only: the mass and the title of every student of a group
+//   lite      @SuperIntellektBot (function sik-lite, header x-sik-tez = sha256('sik-tez:' + its token)) links an account by
+//             the student's personal link { do: 'code', code, tg, name, username }, or an account that already holds the child
+//             there { do: 'child', studentId, tg, … }, and records «Tushunarli» { do: 'ack', studentId, tg }
 //   cron      pg_cron calls this through pg_net with the secret kept in tez_aytish_settings: { job: 'homework' } is
 //             the 18:00 reminder on the eve of a lesson, { job: 'absent' } the 20:00 message to a family whose child
 //             was not at today's lesson, { job: 'week' } the Monday 9:00 summary of the week just gone; { job: 'notice',
@@ -54,6 +57,7 @@
 // Testing: a request with x-selftest-token (sha256 below) acts as the Telegram user in x-selftest-as, with no origin;
 // x-selftest-today: YYYY-MM-DD then sets the day the mass is counted for, and /cron answers with what it would send.
 import { createClient } from 'npm:@supabase/supabase-js@2.95.0';
+import { oneBot, sendFamily } from '../_shared/one-bot.ts';
 
 const enc = new TextEncoder();
 const API = Deno.env.get('SUPABASE_URL') ?? '';
@@ -130,6 +134,10 @@ Deno.serve(async (req) => {
       if (!user && !await cronAllowed(req)) fail(403, 'forbidden');
       return reply(origin, await cron(body, today, !!user));
     }
+    if (action === 'lite') {
+      if (!LITE_BOT_TOKEN || !constantTimeEqual(req.headers.get('x-sik-tez') ?? '', await sha256Hex(`sik-tez:${LITE_BOT_TOKEN}`))) fail(403, 'forbidden');
+      return reply(origin, await liteDoor(await readJson(req)));
+    }
     if (!user) {
       if (!ORIGINS.has(origin)) fail(403, 'origin_not_allowed');
       const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
@@ -159,7 +167,7 @@ Deno.serve(async (req) => {
 
 // ---------- who is asking ----------
 
-type TgUser = { id: number; name: string; via: 'kids' | 'family' | 'selftest' };
+type TgUser = { id: number; name: string; via: 'kids' | 'family' | 'lite' | 'selftest' };
 type Me = TgUser & { owner: boolean; teacher: boolean };
 
 async function whoAmI(user: TgUser): Promise<Me> {
@@ -757,6 +765,35 @@ async function groupMass(me: Me, b: any, today: string) {
   };
 }
 
+// ---------- the door of @SuperIntellektBot ----------
+
+// The same linking as in @kidscast_bot: one account per row, several accounts per child, «Tushunarli» kept in ack_at.
+async function liteDoor(b: any) {
+  if (!await oneBot(db)) fail(409, 'off');
+  const tg = Number(b?.tg);
+  if (!Number.isSafeInteger(tg) || tg <= 0) fail(400, 'bad_tg');
+  const byCode = b?.do === 'code';
+  if (byCode ? !/^[A-Za-z0-9]{12}$/.test(String(b?.code ?? '')) : !UUID.test(String(b?.studentId ?? ''))) return { ok: false, error: 'link' };
+  const { data: s, error } = await db.from('tez_aytish_students').select('id,first_name,last_name,group_id,active').eq(byCode ? 'link_code' : 'id', byCode ? b.code : b.studentId).maybeSingle();
+  if (error) throw new Error('student_query_failed');
+  const { data: g } = s?.active ? await db.from('tez_aytish_groups').select('name,archived_at').eq('id', s.group_id).maybeSingle() : { data: null };
+  if (!s || !g || g.archived_at) return { ok: false, error: 'link' };
+  const at = new Date().toISOString();
+  if (b.do === 'ack') {
+    const { data: rows, error: bad } = await db.from('tez_aytish_family_links').update({ ack_at: at }).eq('student_id', s.id).eq('telegram_user_id', tg).eq('active', true).select('student_id');
+    if (bad) throw new Error('ack_failed');
+    return { ok: !!rows?.length, studentId: s.id, name: fullName(s) };
+  }
+  if (!byCode && b.do !== 'child') fail(400, 'bad_do');
+  const { data: old } = await db.from('tez_aytish_family_links').select('active,ack_at').eq('student_id', s.id).eq('telegram_user_id', tg).maybeSingle();
+  if (!old?.active) {
+    const { error: bad } = await db.from('tez_aytish_family_links').upsert({ student_id: s.id, telegram_user_id: tg, name: String(b?.name ?? '').slice(0, 80),
+      username: b?.username ? String(b.username).slice(0, 64) : null, active: true, unlinked_at: null, unlinked_by: null, linked_at: at, ack_at: null });
+    if (bad) throw new Error('link_failed');
+  }
+  return { ok: true, studentId: s.id, name: fullName(s), group: g.name, ack: !!(old?.active && old.ack_at), linked: !old?.active };
+}
+
 // ---------- the messages pg_cron asks for ----------
 
 async function cronAllowed(req: Request) {
@@ -900,28 +937,10 @@ async function sendOnce(studentId: string, lessonKey: string, kind: string, text
   if (preview) return { recipients: family.length, sent: 0 };
   const markup = { inline_keyboard: [[{ text: '🏠 Uyda aytish', web_app: { url: `${TRAINER_URL}?kc=1&hw=1&s=${forStudent}` } }]] };
   let sent = 0;
-  for (const chat of family) if (await telegramSend(chat, text, markup)) sent++;
+  const one = await oneBot(db);
+  for (const chat of family) if (await sendFamily(FAMILY_BOT_TOKEN, one, chat, text, markup)) sent++;
   await db.from('tez_aytish_notifications').update({ sent }).eq('student_id', studentId).eq('lesson_key', lessonKey).eq('kind', kind);
   return { recipients: family.length, sent };
-}
-async function telegramSend(chatId: number, text: string, markup: unknown) {
-  if (!FAMILY_BOT_TOKEN) return false;
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 8000);
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${FAMILY_BOT_TOKEN}/sendMessage`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, signal: ac.signal,
-      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true, reply_markup: markup }),
-    });
-    const j: any = await res.json().catch(() => ({}));
-    if (!j?.ok) console.error('tez-aytish-profile send failed', res.status, String(j?.description ?? '').slice(0, 120));
-    return !!j?.ok;
-  } catch (e) {
-    console.error('tez-aytish-profile send error', e instanceof Error ? e.message : String(e));
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // Canned cases of the mass rules, to run after every deploy (self-test only).
@@ -1010,7 +1029,7 @@ async function verifyInitData(raw: string): Promise<TgUser | null> {
   params.delete('hash');
   const checkString = [...params.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('\n');
   let via: TgUser['via'] | null = null;
-  for (const [name, token] of [['kids', KIDS_BOT_TOKEN], ['family', FAMILY_BOT_TOKEN]] as ['kids' | 'family', string][]) {
+  for (const [name, token] of [['kids', KIDS_BOT_TOKEN], ['family', FAMILY_BOT_TOKEN], ['lite', LITE_BOT_TOKEN]] as ['kids' | 'family' | 'lite', string][]) {
     if (!token || via) continue;
     const secret = await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', enc.encode('WebAppData'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), enc.encode(token));
     const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

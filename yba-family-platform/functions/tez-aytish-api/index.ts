@@ -205,8 +205,8 @@ async function session(req: Request, origin: string, user: { id: number; via: st
   const isAdmin = await isActiveAdmin(telegramId);
   // The parents' bot of Super Intellekt Kids: is the child's Lite open, and which tongue twister is the day's one.
   let lite: Record<string, unknown> | null = null;
-  if (user.via === 'lite') {
-    const body = await readJson(req).catch(() => ({}));
+  const body = user.via === 'lite' ? await readJson(req).catch(() => ({})) : null;
+  if (user.via === 'lite' && body?.tez !== true) { // tez: the lesson and the homework opened inside @SuperIntellektBot, as from the older bots
     const p = await sikDz({ tg: telegramId, probe: true, child: typeof body?.child === 'string' ? body.child : '' });
     lite = p?.open
       ? { open: true, child: p.child, name: p.name, age: p.age, done: p.done ?? null, twisterId: liteTwister(String(p.child), Number(p.age) || 9, tashkentDay(Date.now())).id }
@@ -256,7 +256,8 @@ async function check(req: Request, origin: string, user: { id: number; via: stri
   const isAdmin = await isActiveAdmin(telegramId);
   // The day's tongue twister from the parents' bot of Super Intellekt Kids: the parent agreed in the app (the
   // consent names the speech service), the child's Lite is open, and it is today's tongue twister.
-  if (user.via === 'lite') {
+  // With a student in it the check is a lesson or homework opened inside @SuperIntellektBot: the same rules as below.
+  if (user.via === 'lite' && !meta.studentId) {
     if (!isAdmin && meta.consent !== true) return reply(origin, { error: 'consent_required' }, 403);
     const p = await sikDz({ tg: telegramId, probe: true, child: meta.child ?? '' });
     if (!p) return reply(origin, { error: 'lite_unavailable' }, 503);

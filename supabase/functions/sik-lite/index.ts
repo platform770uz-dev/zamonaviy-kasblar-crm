@@ -85,6 +85,7 @@ type Settings = {
   prices: { price: number; course_price: number };
   discounts: { until: string; pct: number; name: string }[];
   first: { som: number; until: string | null; show: boolean } | null; // the first month's price for new families; until null = no last day (obuna_settings)
+  tez: boolean; // Tez aytish opens inside this bot (since obuna_settings.one_bot_from)
   link: boolean; // ?start=tolov leads straight to the payment of the online month (obuna_settings.start_link)
   way: boolean; // «Yo‘l»: the tasks before the payment and the child's step after it (obuna_settings.start_way)
   reels: number; // «Oyning eng yaxshi roligi»: its prize in so'm, 0 = off (obuna_settings.start_reels, reel_som)
@@ -231,7 +232,7 @@ async function settings(): Promise<Settings> {
   if (settingsMemo && Date.now() - settingsMemo.at < 15000) return settingsMemo.v;
   const [{ data }, { data: ob }] = await Promise.all([
     db.from("sik_settings").select("key,value").in("key", SETTING_KEYS),
-    db.from("obuna_settings").select("first_som,first_until,first_show,start_som,start_days,start_free,start_way,start_link,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
+    db.from("obuna_settings").select("first_som,first_until,first_show,start_som,start_days,start_free,start_way,start_link,one_bot_from,start_look,look_students_from,start_reels,reel_som,operator,enabled,new_window").eq("id", 1).maybeSingle(),
   ]);
   const m: Row = Object.fromEntries((data ?? []).map((r: Row) => [r.key, r.value]));
   const v: Settings = {
@@ -243,6 +244,7 @@ async function settings(): Promise<Settings> {
     start: ob?.enabled && ob?.new_window && Number(ob?.start_som) > 0 ? { som: Number(ob.start_som), days: Number(ob.start_days) || 30, free: ob.start_free === true } : null,
     way: ob?.start_way === true,
     link: ob?.start_link === true,
+    tez: (globalThis as Row).__ONE_BOT === true || (!!ob?.one_bot_from && Date.parse(ob.one_bot_from) <= Date.now()), // __ONE_BOT: only the wrapper of the canary sets it
     reels: ob?.start_reels === true ? Number(ob.reel_som) || 0 : 0,
     look: ob?.start_look === true ? { students: ob.look_students_from ? Date.parse(ob.look_students_from) : 0 } : null,
     operator: /^\w{1,32}$/.test(String(ob?.operator ?? "")) ? String(ob?.operator) : "",
@@ -402,6 +404,28 @@ async function childrenOf(parentId: number): Promise<Row[]> {
   const { data } = await db.from("sik_children").select("*").eq("parent_id", parentId).neq("status", "left").order("created_at");
   return data ?? [];
 }
+// «Bitta bot» (owner, 2026-12-28): a student of Tez aytish may have several accounts (sik_legacy_students.links), a child
+// here has one (parent_id). Since one_bot_from every linked account sees the same child, with the same bear, points and
+// payment; the child, its money and the bot's messages stay with parent_id. _by: who the child belongs to.
+async function linkedTo(tgId: number): Promise<Row[]> {
+  const ask = () => db.from("sik_legacy_students").select("legacy_id,name,child_id,parent_id,links").eq("active", true).not("child_id", "is", null).limit(10);
+  const [a, b] = await Promise.all([ask().eq("parent_id", tgId), ask().contains("links", JSON.stringify([{ telegram_id: tgId }]))]);
+  if (a.error || b.error) console.error("legacy links", (a.error ?? b.error).code);
+  return [...new Map([...(a.data ?? []), ...(b.data ?? [])].map((l: Row) => [l.legacy_id, l])).values()];
+}
+async function kidsFor(tgId: number, s?: Settings): Promise<Row[]> {
+  const kids = await childrenOf(tgId);
+  if (!(s ?? await settings()).tez || await roleOf(tgId)) return kids;
+  const links = await linkedTo(tgId), own = new Set(kids.map((c) => String(c.id)));
+  const more = links.filter((l) => !own.has(String(l.child_id)));
+  for (const c of kids) { const l = links.find((x) => String(x.child_id) === String(c.id)); if (l) c._tez = l.legacy_id; }
+  if (!more.length) return kids;
+  const { data } = await db.from("sik_children").select("*").in("id", more.map((l) => l.child_id)).neq("status", "left");
+  const shared = (data ?? []).map((c: Row): Row => ({ ...c, _by: Number(c.parent_id), _tez: more.find((l) => String(l.child_id) === String(c.id))?.legacy_id }));
+  return [...shared, ...kids]; // the student first: the page opens on him, not on a second «new» child of the same family
+}
+// Whose so'm the wallet shows: a second account of a student's family sees the student's.
+const payerOf = (tgId: number, kids: Row[]) => (kids[0]?._by && !kids.some((k) => !k._by && k.status !== "new") ? Number(kids[0]._by) : tgId);
 async function childById(id: string): Promise<Row | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const { data } = await db.from("sik_children").select("*").eq("id", id).maybeSingle();
@@ -950,6 +974,7 @@ async function courseKids(k: string): Promise<string[]> {
 async function onStart(p: Row, payload: string) {
   if (payload === "ustoz") return await teacherRequest(p);
   if (payload === "kv") return await kvJoin(p);
+  if (/^tz_[A-Za-z0-9]{12}$/.test(payload)) return await tezJoin(p, payload.slice(3));
   if (/^f_\d{6}$/.test(payload)) return await redeemInvite(p, payload.slice(2));
   if (/^r_[A-Z0-9]{6}$/.test(payload)) await noteReferral(p, payload.slice(2));
   else if (payload && /^[\w-]{1,40}$/.test(payload) && !p.source) await saveParent(p, { source: payload });
@@ -966,7 +991,7 @@ async function onStart(p: Row, payload: string) {
 async function payStart(p: Row, age: number, name: string): Promise<boolean> {
   const s = await settings();
   if (!s.link || !s.start || await roleOf(p.telegram_id)) return false;
-  const kids = await childrenOf(p.telegram_id), fresh = kids.filter((c) => c.status === "new");
+  const kids = await kidsFor(p.telegram_id, s), fresh = kids.filter((c) => c.status === "new");
   if (kids.some((c) => c.status === "student") || (kids.length && !fresh.length)) return false;
   let c: Row | null = fresh.find((k) => name && k.name.toLowerCase() === name.toLowerCase()) ?? (fresh.length === 1 ? fresh[0] : null);
   if (!kids.length && name && age >= 5 && age <= 17) {
@@ -988,9 +1013,54 @@ async function payStart(p: Row, age: number, name: string): Promise<boolean> {
   ].join("\n"), inline(order ? [[{ text: "Payme orqali to‘lash", url: order.url }], [app("Avval ko‘rib chiqish", "#pay")]] : [[app("To‘lovga o‘tish", "#pay")]]));
   return true;
 }
+// ---------- Tez aytish inside this bot ----------
+const TEZ_URL = "https://trxnsqpdekokqvtefxlt.supabase.co/functions/v1/tez-aytish-profile/lite";
+const TRAINER_URL = APP_URL.replace("sik-lite/", "tez-aytish/");
+async function tezCall(body: Row): Promise<Row | null> {
+  try {
+    const r = await fetch(TEZ_URL, { method: "POST", headers: { "Content-Type": "application/json", "x-sik-tez": await sha256Hex(`sik-tez:${TOKEN}`) }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+    return await r.json().catch(() => null);
+  } catch { return null; }
+}
+const tezButton = (id: string, text = "💪 Tez aytish: uyga vazifa va kurashchi") => ({ text, web_app: { url: `${TRAINER_URL}?kc=1&s=${id}&si=1` } });
+// The new link is seen here at once, without waiting for the hourly copy.
+async function noteLink(legacyId: string, tgId: number, name: string | null, username: string | null) {
+  const { data: l } = await db.from("sik_legacy_students").select("links").eq("legacy_id", legacyId).maybeSingle();
+  if (!l || (l.links ?? []).some((x: Row) => Number(x.telegram_id) === tgId)) return;
+  await db.from("sik_legacy_students").update({ links: [...(l.links ?? []), { telegram_id: tgId, name: name ?? "", username: username ?? "", linked_at: iso(Date.now()) }] }).eq("legacy_id", legacyId);
+}
+// ?start=tz_<code>: the teacher's personal link of a student. Any number of accounts may open it.
+async function tezJoin(p: Row, code: string) {
+  if (!(await settings()).tez) return await resumeOrMenu(p);
+  const r = await tezCall({ do: "code", code, tg: p.telegram_id, name: p.tg_name, username: p.username });
+  if (!r) return await send(p.telegram_id, "Hozir ulab bo‘lmadi. Birozdan keyin havolani yana bir marta oching.");
+  if (!r.ok) return await send(p.telegram_id, "Bu havola eskirgan yoki noto‘g‘ri. O‘qituvchidan yangi havola so‘rang.");
+  await noteLink(String(r.studentId), p.telegram_id, p.tg_name, p.username);
+  if (r.ack) return await send(p.telegram_id, `Siz allaqachon <b>${esc(r.name)}</b> bilan bog‘langansiz ✅`, inline([[app("🐻 Super Ayiq")], [tezButton(String(r.studentId))]]));
+  return await send(p.telegram_id, [`👋 Assalomu alaykum! Siz o‘quvchi bilan bog‘landingiz: <b>${esc(r.name)}</b> (guruh: ${esc(r.group ?? "")}).`, "",
+    "Tez aytish mashqida bolaning ovozi tekshirish uchun VoiceLab xizmatiga yuboriladi. U yerda ovoz tekshiruvdan keyin darhol o‘chiriladi, bizda faqat natija saqlanadi.", "",
+    "Shu yerga darsga kelgani, dars natijasi va uyga vazifa haqida xabar keladi. «Tushunarli» tugmasini bosing."].join("\n"), inline([[cb("✅ Tushunarli", `TZACK:${r.studentId}`)]]));
+}
+async function tezAck(q: Row, id: string) {
+  const r = await tezCall({ do: "ack", studentId: id, tg: q.from.id });
+  await tg("answerCallbackQuery", { callback_query_id: q.id, text: r?.ok ? "Rahmat!" : "Birozdan keyin yana bosing" });
+  if (!r?.ok) return;
+  if (q.message?.message_id) await tg("editMessageReplyMarkup", { chat_id: q.from.id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } });
+  await send(q.from.id, `✅ Rahmat! <b>${esc(r.name)}</b> haqidagi dars xabarlari endi shu yerga keladi.`, inline([[app("🐻 Super Ayiq")], [tezButton(id)]]));
+}
+// The tile: an account that holds the child here but was never linked there is linked now, then the page opens.
+async function apiTezOpen(user: Row, body: Row) {
+  const s = await settings(), c = (await kidsFor(user.id, s)).find((k) => k.id === body.child);
+  if (!s.tez || !c?._tez) throw new HttpError(404, "child");
+  if (dryOut()) return { student: c._tez };
+  const r = await tezCall({ do: "child", studentId: c._tez, tg: user.id, name: user.name, username: user.username });
+  if (!r?.ok) throw new HttpError(503, "tez");
+  if (r.linked) await noteLink(c._tez, user.id, user.name, user.username);
+  return { student: c._tez };
+}
 async function resumeOrMenu(p: Row) {
   if (p.state && !["done", "code"].includes(p.state)) return await resume(p);
-  const kids = await childrenOf(p.telegram_id);
+  const kids = await kidsFor(p.telegram_id);
   if (!kids.length && p.source === "kv" && p.phone) return await kvLinked(p);
   return kids.length ? await showMenu(p) : await welcome(p);
 }
@@ -1358,6 +1428,7 @@ async function onCallback(cq: Row) {
   const data = String(cq.data ?? "");
   if (!cq.from) return;
   if (data.startsWith("PAY:")) { const [, d, id] = data.split(":"); return await payDecision(cq, d === "OK", id ?? ""); }
+  if (/^TZACK:[0-9a-f-]{36}$/.test(data)) return await tezAck(cq, data.slice(6));
   if (data.startsWith("RJ:")) return await reelMark(cq, data.split(":").slice(1));
   if (data.startsWith("ST:")) { const [, d, id] = data.split(":"); return await staffDecision(cq, d === "OK", Number(id)); }
   await answer(cq);
@@ -1413,7 +1484,7 @@ const STATUS_LINE: Record<string, string> = {
   no_show: "😔 Darsga kelmadi", converted: "🎉 Asosiy kursda", expired: "⌛ Bron muddati o‘tdi",
 };
 async function showMenu(p: Row) {
-  const [list, kids] = await Promise.all([parentBookings(p.telegram_id), childrenOf(p.telegram_id)]);
+  const [list, kids] = await Promise.all([parentBookings(p.telegram_id), kidsFor(p.telegram_id)]);
   if (!list.length && !kids.length) return await welcome(p);
   const now = Date.now();
   const lines = ["📋 <b>Yozuvlaringiz</b>", ""];
@@ -1631,7 +1702,7 @@ async function dzHook(req: Request): Promise<Response> {
   return json(await recordDz(tgId, childId, twister, stars, body.passed === true));
 }
 async function openChildFor(tgId: number, childId: string, now = Date.now()): Promise<Row | null> {
-  const live = (await childrenOf(tgId)).filter((c) => childOpen(c, now));
+  const live = (await kidsFor(tgId)).filter((c) => childOpen(c, now));
   const paid = await obunaStates(live.filter((c) => c.status === "student").map((c) => c.id));
   const kids = live.filter((c) => !obunaClosed(paid[c.id]));
   return childId ? kids.find((k) => k.id === childId) ?? null : kids[0] ?? null;
@@ -2006,6 +2077,7 @@ async function api(req: Request, action: string, origin: string): Promise<Respon
     rating: () => apiRating(user!, body),
     bear_name: () => apiBearName(user!, body),
     want_main: () => apiWantMain(user!, body),
+    tez_open: () => apiTezOpen(user!, body),
     video: () => apiVideo(user!, body),
     level_save: () => apiLevelSave(user!, body),
     lessons: async () => { need("owner", "admin", "teacher"); return await apiLessons(); },
@@ -2073,10 +2145,10 @@ async function apiState(user: Row, role: string | null) {
   const s = await settings();
   const p = await parentOf(user.id);
   const now = Date.now();
-  const kids = p ? await childrenOf(user.id) : [];
+  const kids = p ? await kidsFor(user.id, s) : [];
   const children = [];
   const paid = await obunaStates(kids.filter((c) => c.status === "student" || c.status === "new").map((c) => c.id)); // new: the window for who has only signed up
-  for (const c of kids) children.push(await childView(c, s, now, paid[c.id]));
+  for (const c of kids) children.push({ ...(await childView(c, s, now, paid[c.id])), ...(c._tez ? { tez: c._tez } : {}), ...(c._by ? { shared: true } : {}) });
   const bookings = p ? (await markKept(await parentBookings(user.id), s)).map((b) => ({
     code: b.code, child: b.child_name, child_id: b.child_id, status: b.status, hold_until: b.hold_until, access_until: b.access_until,
     lesson: b.lesson ? { starts_at: b.lesson.starts_at, duration_min: b.lesson.duration_min } : null,
@@ -2090,7 +2162,7 @@ async function apiState(user: Row, role: string | null) {
     referral = { code, link: s.bot.username ? `https://t.me/${s.bot.username}?start=r_${code}` : null, invited: (refs ?? []).length, paid: (refs ?? []).filter((r: Row) => r.paid_at).length, coins: s.referral.inviter_coins, friend_discount: s.referral.friend_discount };
   }
   const [balance, unread, pending] = p ? await Promise.all([
-    moneyBalance(user.id),
+    moneyBalance(payerOf(user.id, kids)),
     db.from("sik_notices").select("id", { count: "exact", head: true }).eq("parent_id", user.id).is("read_at", null).then((r: Row) => r.count ?? 0),
     db.from("sik_payments").select("id,purpose,amount,method,created_at").eq("parent_id", user.id).eq("status", "pending").order("created_at").then((r: Row) => r.data ?? []),
   ]) : [0, 0, []];
@@ -2104,7 +2176,7 @@ async function apiState(user: Row, role: string | null) {
     look: look ? 1 : 0, reels, reels_on: s.reels && look ? 1 : 0,
     way: onWay ? { ...(s.first?.show && s.first.until && Date.parse(s.first.until) > now && !children.some((c: Row) => c.online_until) ? { first: { som: s.first.som, course: s.prices.course_price, until: iso(Date.parse(s.first.until) - 60000) } } : {}), seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
-    role, children, bookings, referral, money: { balance, own: await ownMoney(user.id, balance, kids, s) }, unread, pending,
+    role, ...(role && s.tez ? { one_bot: 1 } : {}), children, bookings, referral, money: { balance, own: await ownMoney(payerOf(user.id, kids), balance, kids, s) }, unread, pending,
     card: null, price: p ? await priceFor(p, s) : s.prices.price,
     // «Onlayn oy»: what a parent without a child here sees at once (staff and the parents who came for receipts do not)
     pay_start: p && s.start && !role ? { som: startPrice(p, s), days: s.start.days } : null, // the online month in Payme, also for a child with a seat waiting
@@ -2443,11 +2515,12 @@ async function ownMoney(parentId: number, balance: number, kids: Row[], s: Setti
   return Math.min(balance, (await trialHolds(parentId, s.prices.price, kids)).held);
 }
 async function apiMoney(user: Row) {
+  const kids = await kidsFor(user.id), id = payerOf(user.id, kids);
   const [balance, lines, { data: pending }] = await Promise.all([
-    moneyBalance(user.id), moneyLines(user.id, 50),
+    moneyBalance(id), moneyLines(id, 50),
     db.from("sik_payments").select("id,purpose,amount,method,created_at").eq("parent_id", user.id).eq("status", "pending").order("created_at"),
   ]);
-  return { balance, own: await ownMoney(user.id, balance, await childrenOf(user.id), await settings()), lines, pending: pending ?? [] };
+  return { balance, own: await ownMoney(id, balance, kids, await settings()), lines, pending: pending ?? [] };
 }
 // The parent turns a child's coins into so'm on the family balance (a discount on the studies, at most 10% of a month).
 async function apiCoinsToMoney(user: Row, body: Row) {
@@ -2457,7 +2530,7 @@ async function apiCoinsToMoney(user: Row, body: Row) {
   const s = await settings();
   if (dryOut()) return { balance: 0 };
   const { data, error } = await db.rpc("sik_coins_to_money", {
-    p_parent: user.id, p_child: c.id, p_coins: coins, p_rate: COIN_SOM, p_cap: Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100), p_month_start: leagueStart(true),
+    p_parent: Number(c.parent_id), p_child: c.id, p_coins: coins, p_rate: COIN_SOM, p_cap: Math.round(s.prices.course_price * DISCOUNT_MAX_PCT / 100), p_month_start: leagueStart(true),
   });
   if (error) {
     const msg = String(error.message ?? "");
@@ -2593,7 +2666,7 @@ async function apiMoneyAdjust(user: Row, body: Row) {
 }
 async function ownChild(user: Row, id: unknown, evenClosed = false): Promise<Row> {
   const c = await childById(String(id ?? ""));
-  if (!c || Number(c.parent_id) !== Number(user.id)) throw new HttpError(404, "child");
+  if (!c || (Number(c.parent_id) !== Number(user.id) && !(await kidsFor(user.id)).some((k) => k.id === c.id))) throw new HttpError(404, "child");
   if (!evenClosed && c.status === "student" && obunaClosed((await obunaStates([c.id]))[c.id])) throw new HttpError(402, "obuna");
   return c;
 }
@@ -2602,7 +2675,7 @@ async function ownChild(user: Row, id: unknown, evenClosed = false): Promise<Row
 // «Видеоуроки» shows it. A child who is not this parent's is skipped; no child = the app had none then.
 async function apiVideo(user: Row, body: Row) {
   const items = Array.isArray(body.items) ? body.items.slice(0, 60) : [];
-  const own = new Set((await childrenOf(user.id)).map((c) => String(c.id)));
+  const own = new Set((await kidsFor(user.id)).map((c) => String(c.id)));
   let saved = 0;
   for (const it of items) {
     const lesson = intIn(it?.n, 1, 200), kind = String(it?.k ?? ""), pct = intIn(it?.pct, 0, 100);
