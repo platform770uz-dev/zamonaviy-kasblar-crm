@@ -610,6 +610,10 @@ async function claimChild(id: string, kind: string) {
 // With a last day (owner, 2026-12-28: until 31 December) it is the same for who paid the 99 000 in time: b.first_kept, put
 // on the bookings by markKept. When the question fails nobody loses his price or his money: the answer is «in time».
 const noLastDay = (s: Settings, b: Row | null = null) => !!s.first && (!s.first.until || b?.first_kept === true);
+// Paid after that last day: the 99 000 is the price of the online month and the demo lesson only, it is not taken off the
+// course (owner, 2026-12-28: «Не вычитать»), so nothing the family reads may promise it. b must have been through markKept.
+const offerOver = (s: Settings, now = Date.now()) => !!s.first?.until && Date.parse(s.first.until) <= now;
+const ownPrice = (s: Settings, b: Row, now = Date.now()) => offerOver(s, now) && b.first_kept !== true;
 async function markKept(bs: Row[], s: Settings): Promise<Row[]> {
   const ids = [...new Set(bs.filter((b) => b.child_id).map((b) => String(b.child_id)))];
   if (!s.first?.until || !ids.length) return bs;
@@ -732,7 +736,7 @@ function offer(s: Settings, b: Row, now = Date.now()) {
   const d = first || (b.id && s.first?.until) ? null : s.discounts.filter((x) => Date.parse(x.until) > now).sort((a, z) => Date.parse(a.until) - Date.parse(z.until))[0] ?? null;
   const after = first ? first.som : Math.round(s.prices.course_price * (100 - (d ? Math.max(0, Math.min(90, Number(d.pct) || 0)) : 0)) / 100);
   const pct = Math.round(100 - after * 100 / s.prices.course_price);
-  const creditOk = b.status !== "converted" && PAID.includes(b.status) && (open || (!!b.credit_until && Date.parse(b.credit_until) > now)); // without a last day the 99 000 counts at any time
+  const creditOk = b.status !== "converted" && PAID.includes(b.status) && !(b.id && ownPrice(s, b, now)) && (open || (!!b.credit_until && Date.parse(b.credit_until) > now)); // without a last day the 99 000 counts at any time
   const credit = creditOk ? s.prices.price : 0;
   const until = creditOk && !open ? iso(Math.min(Date.parse(b.credit_until), first?.until ? Date.parse(first.until) - 60000 : Infinity)) : null;
   return { course: s.prices.course_price, pct, season: d?.name ?? null, after, credit, final: Math.max(0, after - credit), until, first: first?.until && !open ? iso(Date.parse(first.until) - 60000) : null };
@@ -1016,7 +1020,7 @@ async function welcome(p: Row) {
     "",
     "🐻 Farzandingizning <b>Super Ayiq</b>i bor: har kuni 1 ta tez aytish (30 soniya) — ayiqcha o‘sadi, ball yig‘iladi.",
     `🏫 Sinov paketi — <b>${sum(price)} so‘m</b>${price < s.prices.price ? ` (do‘st taklifi bilan, odatda ${sum(s.prices.price)})` : ""}: markazda ochiq dars + 48 soat Super Ayiq ilovasi.`,
-    `🎁 Asosiy kursga dars kunidan keyingi 48 soat ichida yozilsangiz, ${sum(s.prices.price)} so‘m birinchi oydan chegiriladi.`,
+    ...(offerOver(s) ? [] : [`🎁 Asosiy kursga dars kunidan keyingi 48 soat ichida yozilsangiz, ${sum(s.prices.price)} so‘m birinchi oydan chegiriladi.`]),
     "",
     "Boshlash 1 daqiqa: farzandingiz ismi va yoshi — keyin Super Ayiq 👇",
   ].join("\n");
@@ -1747,7 +1751,7 @@ async function tick() {
       const p = await parent(b.parent_id);
       if (p) { out.offer0++; await send(p.telegram_id, `${b.status === "attended" ? `🙏 ${esc(b.child_name)} sinov darsiga kelgani uchun rahmat!` : "🙏 Sinov darsi uchun rahmat!"} Taassurotlaringiz qanday?\n\n${offerText(offer(s, b))}`, offerButtons); }
     }
-    const left = b.credit_until && !noLastDay(s, b) ? Date.parse(b.credit_until) - now : -1; // no «12 hours left» while the price has no last day
+    const left = b.credit_until && !noLastDay(s, b) && !ownPrice(s, b, now) ? Date.parse(b.credit_until) - now : -1; // no «12 hours left» while the price has no last day
     if (end <= now && left > 0 && left <= 12 * 3600_000 && await claim(b.id, "offer12")) {
       const p = await parent(b.parent_id);
       if (p) { out.offer12++; await send(p.telegram_id, `⏳ <b>${esc(b.child_name)}</b> uchun ${sum(s.prices.price)} so‘m chegirma 12 soatdan keyin tugaydi.\n\n${offerText(offer(s, b))}`, offerButtons); }
@@ -1792,7 +1796,15 @@ async function tick() {
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).is("want_main_at", null).lt("credit_until", iso(now)).gt("credit_until", iso(now - 2 * DAY)).limit(200),
     db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", ["paid", "attended", "no_show"]).not("paid_amount", "is", null).not("want_main_at", "is", null).lt("credit_until", iso(now - 14 * DAY)).gt("credit_until", iso(now - 16 * DAY)).limit(200),
   ]);
-  const trials = noLastDay(s) ? [] : (await markKept([...(plain ?? []), ...(asked ?? [])], s)).filter((b) => !noLastDay(s, b));
+  const trials: Row[] = noLastDay(s) ? [] : (await markKept([...(plain ?? []), ...(asked ?? [])], s)).filter((b) => !noLastDay(s, b));
+  // Paid after the offer's last day: the money has bought the online month and the demo lesson. It leaves the balance once the
+  // lesson is over (until then it pays for the seat), also when the child has gone on to the course.
+  if (offerOver(s, now)) {
+    const { data: late } = await db.from("sik_bookings").select("id,parent_id,child_id,child_name,paid_amount,credit_until").in("status", PAID).not("paid_amount", "is", null)
+      .gte("paid_at", s.first!.until).gt("paid_at", iso(now - 60 * DAY)).lt("credit_until", iso(now + AFTER_MS)).order("paid_at", { ascending: false }).limit(200);
+    const seen = new Set(trials.map((b) => b.id));
+    for (const b of (await markKept(late ?? [], s)).filter((x) => ownPrice(s, x, now))) { if (seen.has(b.id)) trials.splice(trials.findIndex((x) => x.id === b.id), 1); trials.push({ ...b, own: true }); }
+  }
   for (let i = 0; i < trials.length; i += 100) {
     const part = trials.slice(i, i + 100);
     const { data: done } = await db.from("sik_money").select("ref").in("ref", part.map((b: Row) => `trial:${b.id}`));
@@ -1801,7 +1813,7 @@ async function tick() {
       if (had.has(`trial:${b.id}`) || !(Number(b.paid_amount) > 0)) continue;
       if (!(await moneyLine({ parent_id: b.parent_id, child_id: b.child_id, kind: "trial", amount: -Number(b.paid_amount), note: `Sinov darsi: ${b.child_name}`, ref: `trial:${b.id}` }))) continue;
       out.trial++;
-      await notice(b.parent_id, "money", "Sinov darsi hisobdan yechildi", `${b.child_name}: −${sum(Number(b.paid_amount))} so‘m (asosiy kursga yozilmadingiz)`, {}, b.child_id);
+      await notice(b.parent_id, "money", "Sinov darsi hisobdan yechildi", `${b.child_name}: −${sum(Number(b.paid_amount))} so‘m (${b.own ? "onlayn oy va demo dars uchun" : "asosiy kursga yozilmadingiz"})`, {}, b.child_id);
     }
   }
 
@@ -2092,7 +2104,7 @@ async function apiState(user: Row, role: string | null) {
     look: look ? 1 : 0, reels, reels_on: s.reels && look ? 1 : 0,
     way: onWay ? { ...(s.first?.show && s.first.until && Date.parse(s.first.until) > now && !children.some((c: Row) => c.online_until) ? { first: { som: s.first.som, course: s.prices.course_price, until: iso(Date.parse(s.first.until) - 60000) } } : {}), seats: (await openLessons()).slice(0, 2).map((l) => ({ starts_at: l.starts_at, seats: l.seats, free: l.free })) } : null,
     me: { id: user.id, name: parentName(p ?? { tg_name: user.name }), first: String(p?.parent_name ?? user.name ?? "").split(" ")[0], phone: !!p?.phone },
-    role, children, bookings, referral, money: { balance }, unread, pending,
+    role, children, bookings, referral, money: { balance, own: await ownMoney(user.id, balance, kids, s) }, unread, pending,
     card: null, price: p ? await priceFor(p, s) : s.prices.price,
     // «Onlayn oy»: what a parent without a child here sees at once (staff and the parents who came for receipts do not)
     pay_start: p && s.start && !role ? { som: startPrice(p, s), days: s.start.days } : null, // the online month in Payme, also for a child with a seat waiting
@@ -2423,12 +2435,19 @@ async function apiNoticesRead(user: Row) {
   if (!dryOut()) await db.from("sik_notices").update({ read_at: new Date().toISOString() }).eq("parent_id", user.id).is("read_at", null);
   return { unread: 0 };
 }
+// The part of the balance that the 99 000 of the online month still holds (its price is not for the course, see ownPrice).
+async function ownMoney(parentId: number, balance: number, kids: Row[], s: Settings): Promise<number> {
+  if (!offerOver(s) || balance <= 0) return 0;
+  const on = kids.filter((c) => c.status === "trial" || c.status === "student").map((c): Row => ({ child_id: c.id }));
+  if (!on.length || (await markKept(on, s)).some((x) => x.first_kept)) return 0;
+  return Math.min(balance, (await trialHolds(parentId, s.prices.price, kids)).held);
+}
 async function apiMoney(user: Row) {
   const [balance, lines, { data: pending }] = await Promise.all([
     moneyBalance(user.id), moneyLines(user.id, 50),
     db.from("sik_payments").select("id,purpose,amount,method,created_at").eq("parent_id", user.id).eq("status", "pending").order("created_at"),
   ]);
-  return { balance, lines, pending: pending ?? [] };
+  return { balance, own: await ownMoney(user.id, balance, await childrenOf(user.id), await settings()), lines, pending: pending ?? [] };
 }
 // The parent turns a child's coins into so'm on the family balance (a discount on the studies, at most 10% of a month).
 async function apiCoinsToMoney(user: Row, body: Row) {
@@ -2705,7 +2724,7 @@ async function apiAttend(user: Row, body: Row) {
     await crmBooking(b, p, b.lesson);
     const s = await settings();
     if (present) await markKept([b], s);
-    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until && !noLastDay(s, b) ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
+    if (present) await toOperators(`sik-attended:${b.id}`, p, `⭐ SIK: darsga keldi — asosiy kursga taklif qiling · ${b.child_name}, ${b.child_age} yosh${b.credit_until && !noLastDay(s, b) && !ownPrice(s, b) ? ` · chegirma ${fmtShort(b.credit_until)} gacha` : ""}`);
     else if (await claim(b.id, "noshow")) {
       await send(p.telegram_id, `😔 <b>${esc(b.child_name)}</b> bugungi sinov darsida ko‘rinmadi.${b.access_until && Date.parse(b.access_until) > Date.now() ? ` Super Ayiq ${fmtWhen(b.access_until)} gacha ochiq.` : ""}\nOperatorimiz siz bilan bog‘lanadi.`);
       await notice(p.telegram_id, "lesson", "Darsda ko‘rinmadi", `${b.child_name}: bugungi sinov darsiga kelmadi. Operatorimiz bog‘lanadi.`, {}, b.child_id ?? null);
